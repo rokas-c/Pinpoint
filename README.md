@@ -20,7 +20,7 @@ The Windows app is unsigned. The Mac app is ad hoc signed and has no Apple notar
 Click **Global · Display 1** in the top toolbar. This button shows the current target.
 
 - **Global** keeps the crosshair on the selected monitor whenever the overlay is enabled, even over the editor. Pick the monitor in Settings.
-- **Only while an app is in front** follows the foreground window of the chosen running game or app. Switch away and the overlay disappears. Switch back and it returns. Open the game first and click **Refresh** if needed. If you have multiple windows of the same app, the selection applies to the app, not one specific window.
+- **Only while an app is in front** follows the foreground window of the chosen running game or app. Switch away and the overlay disappears. Switch back and it returns. Open the game first and click **Refresh** if needed. If you have multiple windows of the same app, the selection follows whichever of its windows is active.
 
 Minimize the editor while playing. Closing Pinpoint stops the overlay. Use borderless or windowed mode. Exclusive fullscreen, games that restrict overlays, or windows the OS cannot identify may prevent it from appearing. Check your game's rules before use.
 
@@ -28,7 +28,7 @@ Minimize the editor while playing. Closing Pinpoint stops the overlay. Use borde
 
 **Settings → Glass tint** adjusts the entire editor from 22% to 100%. Lower values let more of the desktop show through. Higher values give labels more contrast. The slider has no effect on the crosshair itself.
 
-On Windows the editor uses per-pixel transparency and requests system acrylic blur where available. On macOS it uses AppKit's glass effect when supported and a visual effect view on older releases. The amount of blur varies with the OS, graphics environment and transparency settings. No screenshots of the desktop are used for this effect.
+On Windows the editor uses per-pixel transparency. Turn on **Frost blur** in Settings for a softer acrylic effect. Leave it off if your compositor makes the background opaque. On macOS it uses AppKit's glass effect when supported and a visual effect view on older releases. The amount of blur varies with the OS, graphics environment and transparency settings. No screenshots of the desktop are used for this effect.
 
 ## Editing
 
