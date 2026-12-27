@@ -1,5 +1,33 @@
 //! CPU material for the editor. No timers, GPU context or desktop capture.
+//! CPU adaptation of OverShifted/LiquidGlass, commit 3797fa541c1f026c521a75885ee271f03bdf9f0f.
+//! BatchRenderer2D.glsl: sdSuperellipse, f, Glow, and LiquidGlass.
+//! Copyright (c) 2026 Sepehr Kalanaki, MIT. See licenses/LiquidGlass-MIT.txt.
 use crate::draw::Canvas;
+
+// The shader normalizes the implicit superellipse by its gradient. Use the
+// n=4 specialization in the corner quadrants, with straight spans between.
+// Use n=2 for circular knobs and pills to match their rounded tracks.
+fn inside_distance(a: f32, b: f32, r: f32, pill: bool) -> f32 {
+    let (a2, b2) = (a * a, b * b);
+    if pill {
+        return r - (a2 + b2).sqrt();
+    }
+    let (a4, b4) = (a2 * a2, b2 * b2);
+    (r.powi(4) - a4 - b4) / (4. * (a4 * a2 + b4 * b2).sqrt() + 0.00001)
+}
+fn lens(distance: f32) -> f32 {
+    if distance > 0.65 {
+        return 1.;
+    }
+    let f = 1. - 2.3 * (5.2 * std::f32::consts::E).powf(-6.9 * distance - 0.7);
+    f.powi(3)
+}
+fn glow(x: f32, y: f32, d: f32) -> f32 {
+    // sin(atan2(y,x)-0.5), evaluated using the normalized direction.
+    let t = (1. - d / 0.06).clamp(0., 1.);
+    let wave = (0.87758255 * y - 0.47942555 * x) / (x * x + y * y + 0.00001).sqrt();
+    wave * 0.3 * t * t * (3. - 2. * t)
+}
 use tiny_skia::Pixmap;
 
 fn grain(i: usize) -> f32 {
@@ -14,11 +42,13 @@ pub fn backdrop(w: u32, h: u32) -> Pixmap {
         let y = (i as u32 / w) as f32 / h as f32;
         let left = 1. / (1. + ((x - 0.18) * 3.9).powi(2) + ((y - 0.28) * 3.).powi(2));
         let right = 1. / (1. + ((x - 0.93) * 3.1).powi(2) + ((y - 0.42) * 3.4).powi(2));
+        let blue = 1. / (1. + ((x - 0.31) * 5.5).powi(2) + ((y - 0.46) * 6.5).powi(2));
+        let violet = 1. / (1. + ((x - 0.84) * 5.5).powi(2) + ((y - 0.52) * 6.5).powi(2));
         let n = grain(i) * 2.;
         pixel.copy_from_slice(&[
-            (10. + 6. * left + 21. * right + n) as u8,
-            (11. + 23. * left + 7. * right + n) as u8,
-            (15. + 49. * left + 39. * right + n) as u8,
+            (7. + 5. * left + 16. * right + 55. * violet + 6. * blue + n) as u8,
+            (8. + 17. * left + 6. * right + 55. * blue + 8. * violet + n) as u8,
+            (13. + 39. * left + 23. * right + 92. * blue + 76. * violet + n) as u8,
             255,
         ]);
     }
@@ -108,22 +138,28 @@ impl Canvas {
                 let fx = dx / w as f32;
                 let a = dx - dx.clamp(r, w as f32 - r);
                 let b = dy - dy.clamp(r, h as f32 - r);
-                let d = r - (a * a + b * b).sqrt();
+                let d = inside_distance(a, b, r, 2. * r >= h as f32 - 2.);
                 if d <= -0.5 {
                     continue;
                 }
                 let edge = (1. - d / (s * 6.)).clamp(0., 1.).powi(2);
                 let rim = (1.35 - d / s).clamp(0., 1.);
-                let sx = (dx - a * edge * 0.52).clamp(0., w as f32 - 1.) as usize;
-                let sy = (dy - b * edge * 0.52).clamp(0., h as f32 - 1.) as usize;
+                let unit = d.max(0.) / r;
+                let bend = 1. - lens(unit);
+                let sx = (dx - a * bend).clamp(0., w as f32 - 1.) as usize;
+                let sy = (dy - b * bend).clamp(0., h as f32 - 1.) as usize;
+                let directional = glow(fx * 2. - 1., 1. - fy * 2., unit);
                 let proximity = 1.
                     / (1.
                         + ((x as f32 + dx - mx as f32 * s) / (85. * s)).powi(2)
                         + ((y as f32 + dy - my as f32 * s) / (65. * s)).powi(2));
-                let glow = (1. - fy).powi(3) * 10.
-                    + edge * 10.
-                    + rim * (20. + 56. * (fx + fy - 1.).abs() + 78. * proximity)
-                    + proximity * 14.;
+                let shine = (1. - fy).powi(4) * 12.
+                    + fy.powi(6) * 4.
+                    + edge * 12.
+                    + rim * (23. + 70. * (fx + fy - 1.).abs() + 95. * proximity)
+                    + proximity * 17.
+                    + directional * 82.
+                    + grain(i + j * w) * 1.6;
                 let idx = ((j + y) * stride + i + x) * 4;
                 let radius = (s * 3.) as usize;
                 let samples = [
@@ -139,7 +175,8 @@ impl Canvas {
                         .map(|(xx, yy)| src[(yy * w + xx) * 4 + c] as f32)
                         .sum::<f32>()
                         * 0.2;
-                    let light = blurred * (1. - opacity) + col[c] * opacity + glow;
+                    let light =
+                        (blurred * (1. - opacity) + col[c] * opacity) * (1. + directional) + shine;
                     let base = pixels[idx + c] as f32;
                     pixels[idx + c] = (base + (light - base) * (d + 0.5).clamp(0., 1.)) as u8;
                 }

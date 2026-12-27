@@ -538,8 +538,12 @@ impl Ui {
         g.rect(start, y - 2, end - start, 4, 2, 0x50535f);
         g.rect(start, y - 2, pos - start, 4, 2, BLUE);
         g.translucent(pos - 11, y - 9, 22, 22, 11, 0, 19);
-        g.dot(pos, y, 10, if active { BLUE } else { 0xd8dce2 });
-        g.dot(pos, y, 9, WHITE);
+        g.glass(
+            [pos - 11, y - 11, 22, 22],
+            11,
+            if active { 0x98d4ff } else { 0xdde8ff },
+            0.84,
+        );
         let x = x + w - 56;
         let hover = self.hit(x, y - 15, 56, 30, Value(k));
         let edit = self.input == Value(k);
@@ -601,7 +605,7 @@ impl Ui {
                 .filter(|(_, start, end)| (start - end).abs() >= 4);
             let hover = self.hit(12, y - 24, 199, 48, Select(i));
             if chosen {
-                g.glass([12, y - 24, 199, 48], 16, 0x2068ba, 0.54)
+                g.glass([12, y - 24, 199, 48], 16, 0x177ee1, 0.52)
             } else if hover {
                 g.translucent(12, y - 24, 199, 48, 16, WHITE, 19)
             }
@@ -617,8 +621,13 @@ impl Ui {
             let pix = &self.thumbs[i].1;
             g.reticle(pix, 39, y, g.s * (28. / pix.width() as f32).min(1.5));
             let mut t = p.name.clone();
-            if g.width(&t, 15, 1) > 105 {
-                while g.width(&t, 15, 1) > 90 {
+            let max_name = if hover || self.hover == Remove(i) {
+                78
+            } else {
+                105
+            };
+            if g.width(&t, 15, 1) > max_name {
+                while g.width(&t, 15, 1) > max_name - 15 {
                     t.pop();
                 }
                 t.push('…')
@@ -628,12 +637,13 @@ impl Ui {
                 && (hover || self.hover == Remove(i))
                 && self.cfg.presets.len() > 1
             {
-                let hot = self.hit(169, y - 19, 37, 38, Remove(i));
+                let hot = self.hit(146, y - 17, 30, 34, Remove(i));
                 if hot {
-                    g.dot(188, y, 15, 0x632837)
+                    g.dot(161, y, 14, 0x632837)
                 }
-                g.icon(188, y, "trash", if hot { 0xff8090 } else { INK });
-            } else {
+                g.icon(161, y, "trash", if hot { 0xff8090 } else { MUTED });
+            }
+            {
                 for dx in [-2, 2] {
                     for dy in [-5, 0, 5] {
                         g.dot(
@@ -674,7 +684,7 @@ impl Ui {
             23,
             657,
             &self.shortcuts[0]
-                .map(|key| shortcut_label(key))
+                .map(shortcut_label)
                 .unwrap_or_else(|| "Shortcut unavailable".into()),
             14,
             1,
@@ -725,13 +735,13 @@ impl Ui {
         g.glass(
             [272, 302, 128, 34],
             17,
-            0x101323,
-            if hot { 0.42 } else { 0.59 },
+            0x263855,
+            if hot { 0.32 } else { 0.46 },
         );
         g.icon(292, 319, "mountain", WHITE);
         g.text(310, 319, SCENES[self.cfg.scene], 14, 1, WHITE);
         g.icon(382, 320, "down", WHITE);
-        g.glass([906, 302, 126, 34], 17, 0x101323, 0.59);
+        g.glass([906, 302, 126, 34], 17, 0x251e44, 0.42);
         for (x, step, icon) in [(925, -1, "minus"), (1013, 1, "plus")] {
             if self.hit(x - 16, 304, 32, 30, Zoom(step)) {
                 g.translucent(x - 15, 305, 30, 28, 8, WHITE, 38)
@@ -761,14 +771,13 @@ impl Ui {
         self.hit(0, 0, W, 78, Move);
         self.sidebar(g);
         self.header(g);
-        g.translucent(256, 373, 508, 41, 21, 0x343546, 144);
-        g.border(256, 373, 508, 41, 21, 0x424758);
+        g.glass([256, 373, 508, 41], 21, 0x151927, 0.65);
         let names = ["Lines", "Dot", "Ring", "Outline"];
         for i in 0..4 {
             let x = 259 + i as i32 * 125;
             let hot = self.hit(x, 376, 125, 35, Tab(i));
             if self.tab == i {
-                g.glass([x, 376, 125, 35], 18, 0x545e77, 0.67)
+                g.glass([x, 376, 125, 35], 18, 0x667ca7, 0.54)
             } else if hot {
                 g.rect(x, 376, 125, 35, 18, 0x343949)
             }
@@ -796,11 +805,6 @@ impl Ui {
         }
         g.icon(975, 394, "reset", MUTED);
         g.text(992, 394, "Reset", 15, 1, MUTED);
-        for x in [256, 660] {
-            g.translucent(x, 434, 388, 270, 22, 0, 38);
-            g.translucent(x, 432, 388, 270, 22, 0x2a2a32, 147);
-            g.border(x, 432, 388, 270, 22, 0x404352)
-        }
         let tab = self.tab;
         let layer = self.cfg.current().design.layers[tab];
         g.text(
@@ -905,7 +909,12 @@ impl Ui {
                     let x = 806 + 64 * i as i32;
                     let hot = self.hit(x - 27, 650, 54, 32, Arm(mask));
                     let on = self.cfg.current().design.arms & mask != 0;
-                    g.rect(x - 27, 650, 54, 32, 8, if on { 0x203e60 } else { 0x343742 });
+                    g.glass(
+                        [x - 27, 650, 54, 32],
+                        15,
+                        if on { 0x21568c } else { 0x333541 },
+                        0.62,
+                    );
                     if hot {
                         g.border(x - 27, 650, 54, 32, 8, BLUE)
                     }
@@ -1227,6 +1236,97 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+    #[test]
+    fn reorder_and_undo() {
+        let mut u = ui();
+        let initial = u.cfg.presets.clone();
+        let hit = Hit {
+            rect: [0; 4],
+            action: Select(0),
+        };
+        u.press(hit, 187, 148);
+        u.motion(187, 307);
+        u.release(true);
+        assert_eq!(u.cfg.selected, 3);
+        assert_eq!(u.cfg.current().name, "Classic");
+        assert_eq!(u.cfg.presets[0].name, "Pinprick");
+        u.shortcut('z');
+        assert!(u.cfg.presets == initial);
+        u.shortcut('y');
+        assert_eq!(u.cfg.selected, 3);
+        u.press(
+            Hit {
+                action: Select(4),
+                ..hit
+            },
+            187,
+            360,
+        );
+        u.motion(187, 148);
+        u.release(true);
+        assert_eq!(u.cfg.selected, 4);
+        assert_eq!(u.cfg.presets[0].name, "Tactical");
+        assert_eq!(u.cfg.current().name, "Classic");
+    }
+    #[test]
+    fn cancelled_drag_and_delete() {
+        let mut u = ui();
+        let initial = u.cfg.presets.clone();
+        u.press(
+            Hit {
+                action: Select(2),
+                rect: [0; 4],
+            },
+            60,
+            254,
+        );
+        u.motion(60, 0);
+        u.release(false);
+        assert!(u.cfg.presets == initial);
+        u.click(Select(3));
+        u.checkpoint();
+        u.click(Remove(1));
+        u.escape();
+        assert!(u.cfg.presets == initial);
+        u.click(Remove(1));
+        u.enter();
+        u.checkpoint();
+        assert_eq!(u.cfg.selected, 2);
+        assert_eq!(u.cfg.current().name, "Split");
+        u.shortcut('z');
+        assert!(u.cfg.presets == initial);
+        for _ in 0..10 {
+            u.click(Trash);
+            u.enter();
+            u.checkpoint();
+        }
+        assert_eq!(u.cfg.presets.len(), 1);
+    }
+    #[test]
+    fn drag_slider_is_one_undo_step() {
+        let mut u = ui();
+        let d = u.cfg.current().design.clone();
+        u.press(
+            Hit {
+                action: Slide(0),
+                rect: [0, 0, 100, 10],
+            },
+            1,
+            5,
+        );
+        for x in 2..101 {
+            u.motion(x, 5);
+            u.checkpoint();
+        }
+        u.release(true);
+        assert_eq!(u.cfg.current().design.v[0], 40);
+        u.shortcut('z');
+        assert_eq!(u.cfg.current().design, d);
+        u.click(Swatch(1));
+        u.checkpoint();
+        u.shortcut('y');
+        assert_eq!(u.cfg.current().design.v[0], 8)
     }
     #[test]
     fn custom_preset_is_independent() {

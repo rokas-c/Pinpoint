@@ -192,6 +192,7 @@ static void setupKeys(void){
     if(smoke){
         updateOverlay();
         if(!view.image || !sprite.image || !overlay.ignoresMouseEvents || !overlay.visible)exit(22);
+        if(overlay.keyWindow || ![overlay isKindOfClass:NSPanel.class])exit(26);
         if(fabs(NSMidX(overlay.frame)-NSMidX(displays.firstObject.frame))>1)exit(23);
         pp_event(7,0,0,1);updateOverlay();if(overlay.visible)exit(24);
         pp_event(7,0,0,1);pp_event(7,0,0,2);updateOverlay();if(!overlay.visible)exit(25);
@@ -215,7 +216,7 @@ int pp_run(int test){
         smoke=test;
         NSApplication *app=[NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-        Delegate *delegate=[Delegate new];
+        __attribute__((objc_precise_lifetime)) Delegate *delegate=[Delegate new];
         app.delegate=delegate;
         [app run];
         app.delegate=nil;

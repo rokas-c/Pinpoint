@@ -102,7 +102,7 @@ impl Canvas {
             })
             .into_iter()
             .collect();
-        Self {
+        let mut canvas = Self {
             pix: Pixmap::new((W as f32 * s).round() as u32, (H as f32 * s).round() as u32).unwrap(),
             s,
             fonts,
@@ -113,7 +113,14 @@ impl Canvas {
                 (H as f32 * s).round() as u32,
             ),
             pointer: (-500, -500),
+        };
+        // Static glass is refracted once at the native display resolution.
+        canvas.clear();
+        for x in [256, 660] {
+            canvas.glass([x, 432, 388, 270], 30, 0x262730, 0.59)
         }
+        std::mem::swap(&mut canvas.base, &mut canvas.pix);
+        canvas
     }
     pub fn clear(&mut self) {
         self.pix.data_mut().copy_from_slice(self.base.data())

@@ -11,7 +11,7 @@ done
 cp macos/Info.plist "$app/Contents/Info.plist"
 cp THIRD-PARTY-NOTICES.txt licenses/LiquidGlass-MIT.txt "$app/Contents/Resources/"
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/pinpoint -output "$app/Contents/MacOS/Pinpoint"
-lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Pinpoint"
+lipo "$app/Contents/MacOS/Pinpoint" -verify_arch x86_64 arm64
 for n in 16 32 128 256 512; do
   sips -z "$n" "$n" assets/icon.png --out "target/Pinpoint.iconset/icon_${n}x${n}.png" >/dev/null
   sips -z "$((n*2))" "$((n*2))" assets/icon.png --out "target/Pinpoint.iconset/icon_${n}x${n}@2x.png" >/dev/null
