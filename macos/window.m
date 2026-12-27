@@ -1,0 +1,224 @@
+// Pinpoint's platform adapter. All rendering, hit testing and data live in Rust.
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+
+extern void pp_screen(size_t,size_t,int,int);
+extern void pp_binding(size_t,unsigned);
+extern const unsigned char *pp_image(float,int *);
+extern const unsigned char *pp_overlay(int *);
+extern void pp_save(void);
+extern int pp_event(int,int,int,int);
+
+static NSWindow *editor;
+static NSPanel *overlay;
+static NSImageView *sprite;
+static BOOL smoke;
+static NSArray<NSScreen *> *displays;
+static EventHotKeyRef keys[3];
+static void updateOverlay(void);
+
+static NSImage *bitmap(const unsigned char *bytes,int w,int h,NSSize points){
+    // NSImage owns an independent copy. Rust may evict its cache on minimize.
+    NSData *data=[NSData dataWithBytes:bytes length:(NSUInteger)w*h*4];
+    CGDataProviderRef provider=CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    CGColorSpaceRef rgb=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image=CGImageCreate(w,h,8,32,w*4,rgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big,provider,NULL,false,kCGRenderingIntentDefault);
+    NSImage *result=[[NSImage alloc] initWithCGImage:image size:points];
+    CGImageRelease(image); CGColorSpaceRelease(rgb); CGDataProviderRelease(provider);
+    return result;
+}
+
+@interface MainWindow:NSWindow
+@end
+@implementation MainWindow
+-(BOOL)canBecomeKeyWindow{return YES;}
+-(BOOL)canBecomeMainWindow{return YES;}
+@end
+
+@interface EditorView:NSImageView
+@property(strong) NSTimer *pending;
+@property(strong) NSTrackingArea *tracking;
+-(void)refresh;
+-(void)changed:(int)code;
+@end
+static EditorView *view;
+
+@implementation EditorView
+-(BOOL)acceptsFirstResponder{return YES;}
+-(void)refresh {
+    if(editor.miniaturized)return;
+    int dims[2];
+    float scale=self.bounds.size.width/1080.0*editor.backingScaleFactor;
+    const unsigned char *buf=pp_image(scale,dims);
+    if(buf) self.image=bitmap(buf,dims[0],dims[1],self.bounds.size);
+}
+-(void)changed:(int)code{
+    if(!code)return;
+    if(code==2){[editor performWindowDragWithEvent:NSApp.currentEvent];return;}
+    if(code==3){[editor miniaturize:nil];return;}
+    if(code==4){[NSApp terminate:nil];return;}
+    if(code==1){
+        updateOverlay();
+        [self.pending invalidate];
+        self.pending=[NSTimer scheduledTimerWithTimeInterval:0.35 repeats:NO block:^(NSTimer *timer){if(!smoke)pp_save();}];
+    }
+    [self refresh];
+}
+-(void)updateTrackingAreas{
+    [super updateTrackingAreas];
+    if(self.tracking)[self removeTrackingArea:self.tracking];
+    self.tracking=[[NSTrackingArea alloc]initWithRect:NSZeroRect options:NSTrackingInVisibleRect|NSTrackingMouseMoved|NSTrackingMouseEnteredAndExited|NSTrackingActiveInKeyWindow owner:self userInfo:nil];
+    [self addTrackingArea:self.tracking];
+}
+-(void)handle:(NSEvent *)event kind:(int)kind value:(int)v{
+    NSPoint pt=[self convertPoint:event.locationInWindow fromView:nil];
+    int x=lround(pt.x*1080/self.bounds.size.width);
+    int y=lround((self.isFlipped?pt.y:self.bounds.size.height-pt.y)*732/self.bounds.size.height);
+    [self changed:pp_event(kind,x,y,v)];
+    if(kind==1){
+        int cursor=pp_event(8,0,0,0);
+        [(cursor==1?NSCursor.pointingHandCursor:cursor==2?NSCursor.IBeamCursor:NSCursor.arrowCursor) set];
+    }
+}
+-(void)mouseDown:(NSEvent *)e{[self.window makeFirstResponder:self];[self handle:e kind:0 value:0];}
+-(void)mouseUp:(NSEvent *)e{[self handle:e kind:2 value:0];}
+-(void)mouseDragged:(NSEvent *)e{[self handle:e kind:1 value:0];}
+-(void)mouseMoved:(NSEvent *)e{[self handle:e kind:1 value:0];}
+-(void)mouseExited:(NSEvent *)e{[NSCursor.arrowCursor set];if(!(NSEvent.pressedMouseButtons&1))[self changed:pp_event(1,-500,-500,0)];}
+-(void)scrollWheel:(NSEvent *)e{if(e.scrollingDeltaY!=0)[self handle:e kind:6 value:e.scrollingDeltaY>0?1:-1];}
+-(void)text:(NSString *)str{
+    for(NSUInteger i=0;i<MIN(str.length,64);i++)pp_event(3,0,0,[str characterAtIndex:i]);
+    [self refresh];
+}
+-(BOOL)performKeyEquivalent:(NSEvent *)e{
+    if(e.modifierFlags&NSEventModifierFlagCommand){
+        NSString *s=e.charactersIgnoringModifiers.lowercaseString;
+        if([s isEqualToString:@"q"]||[s isEqualToString:@"w"]){[NSApp terminate:nil];return YES;}
+        if([s isEqualToString:@"m"]){[editor miniaturize:nil];return YES;}
+        if([s isEqualToString:@"v"] && pp_event(9,0,0,0)){[self text:[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString]];return YES;}
+        if(s.length==1 && [@"zydr123456789" containsString:s]){
+            int k=[s characterAtIndex:0];if(k=='z' && (e.modifierFlags&NSEventModifierFlagShift))k='y';
+            [self changed:pp_event(5,0,0,k)];return YES;
+        }
+    }
+    return [super performKeyEquivalent:e];
+}
+-(void)keyDown:(NSEvent *)e{
+    int k=0;
+    switch(e.keyCode){
+        case kVK_Escape:k=1;break;
+        case kVK_Return:case kVK_ANSI_KeypadEnter:k=2;break;
+        case kVK_Delete:case kVK_ForwardDelete:
+            if(pp_event(9,0,0,0)){[self text:@"\b"];return;}k=3;break;
+        case kVK_LeftArrow:case kVK_DownArrow:k=4;break;
+        case kVK_RightArrow:case kVK_UpArrow:k=5;break;
+        default:if(!(e.modifierFlags&NSEventModifierFlagCommand))[self text:e.characters];return;
+    }
+    [self changed:pp_event(4,0,0,k)];
+}
+@end
+
+static void readDisplays(void){
+    displays=NSScreen.screens;
+    for(NSUInteger i=0;i<displays.count;i++){
+        NSScreen *s=displays[i];
+        pp_screen(i,displays.count,lround(s.frame.size.width*s.backingScaleFactor),lround(s.frame.size.height*s.backingScaleFactor));
+    }
+}
+static void updateOverlay(void){
+    int info[4];
+    const unsigned char *buf=pp_overlay(info);
+    if(!buf || !displays.count){[overlay orderOut:nil];return;}
+    NSScreen *s=displays[MIN((NSUInteger)info[0],displays.count-1)];
+    CGFloat d=s.backingScaleFactor;
+    NSPoint center=NSMakePoint(NSMinX(s.frame)+(floor(s.frame.size.width*d/2)+info[1])/d,
+                                NSMaxY(s.frame)-(floor(s.frame.size.height*d/2)+info[2])/d);
+    if(editor.isKeyWindow && !editor.miniaturized && NSPointInRect(center,editor.frame)){[overlay orderOut:nil];return;}
+    CGFloat size=info[3]/d;
+    NSRect frame=NSMakeRect(center.x-size/2,center.y-size/2,size,size);
+    [overlay setFrame:frame display:NO];
+    sprite.image=bitmap(buf,info[3],info[3],frame.size);
+    [overlay orderFrontRegardless];
+}
+static OSStatus hotkey(EventHandlerCallRef handler,EventRef event,void *ref){
+    EventHotKeyID kid={0};
+    if(GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(kid),NULL,&kid)!=noErr||kid.signature!='Ppnt')return eventNotHandledErr;
+    if(kid.id==3){
+        if(editor.keyWindow && !editor.miniaturized)[editor miniaturize:nil];
+        else{[editor deminiaturize:nil];[editor makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}
+    }else [view changed:pp_event(7,0,0,kid.id)];
+    return noErr;
+}
+static void setupKeys(void){
+    EventTypeSpec event={kEventClassKeyboard,kEventHotKeyPressed};
+    InstallApplicationEventHandler(&hotkey,1,&event,NULL,NULL);
+    const int codes[3][3]={{kVK_ANSI_X,kVK_ANSI_H,kVK_ANSI_V},{kVK_ANSI_N,kVK_ANSI_P,kVK_ANSI_L},{kVK_ANSI_E,kVK_ANSI_J,kVK_ANSI_K}};
+    const char *names[]={"XHV","NPL","EJK"};
+    for(int i=0;i<3;i++){
+        EventHotKeyID kid={'Ppnt',i+1};
+        for(int j=0;j<3;j++){
+            if(RegisterEventHotKey(codes[i][j],controlKey|optionKey,kid,GetApplicationEventTarget(),0,&keys[i])==noErr){
+                pp_binding(i,names[i][j]);break;
+            }
+        }
+    }
+}
+
+@interface Delegate:NSObject<NSApplicationDelegate,NSWindowDelegate>
+@end
+@implementation Delegate
+-(void)applicationDidFinishLaunching:(NSNotification *)n{
+    readDisplays();
+    if(!displays.count)exit(21);
+    NSRect area=displays.firstObject.visibleFrame;
+    CGFloat scale=MIN(1.,MIN((area.size.width-20)/1080.,(area.size.height-20)/732.));
+    NSRect rect=NSMakeRect(0,0,round(1080*scale),round(732*scale));
+    editor=[[MainWindow alloc]initWithContentRect:rect styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+    editor.title=@"Pinpoint";editor.opaque=NO;editor.backgroundColor=NSColor.clearColor;
+    editor.hasShadow=YES;editor.acceptsMouseMovedEvents=YES;editor.releasedWhenClosed=NO;
+    view=[[EditorView alloc]initWithFrame:rect];
+    view.imageScaling=NSImageScaleAxesIndependently;view.wantsLayer=YES;
+    view.layer.cornerRadius=16;view.layer.masksToBounds=YES;
+    editor.contentView=view;[editor center];
+    overlay=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,24,24) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    overlay.opaque=NO;overlay.hasShadow=NO;overlay.backgroundColor=NSColor.clearColor;
+    overlay.ignoresMouseEvents=YES;overlay.hidesOnDeactivate=NO;overlay.level=NSStatusWindowLevel;
+    overlay.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
+    sprite=[[NSImageView alloc]initWithFrame:overlay.contentView.bounds];sprite.imageScaling=NSImageScaleAxesIndependently;
+    sprite.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;overlay.contentView=sprite;
+    editor.delegate=self;
+    setupKeys();
+    [view refresh];
+    if(smoke){
+        updateOverlay();
+        if(!view.image || !sprite.image || !overlay.ignoresMouseEvents || !overlay.visible)exit(22);
+        if(fabs(NSMidX(overlay.frame)-NSMidX(displays.firstObject.frame))>1)exit(23);
+        pp_event(7,0,0,1);updateOverlay();if(overlay.visible)exit(24);
+        pp_event(7,0,0,1);pp_event(7,0,0,2);updateOverlay();if(!overlay.visible)exit(25);
+        NSLog(@"Pinpoint macOS smoke test passed");
+        exit(0);
+    }
+    [editor makeKeyAndOrderFront:nil];[editor makeFirstResponder:view];[NSApp activateIgnoringOtherApps:YES];updateOverlay();
+}
+-(void)windowDidBecomeKey:(NSNotification *)n{updateOverlay();}
+-(void)windowDidResignKey:(NSNotification *)n{updateOverlay();}
+-(void)windowDidMove:(NSNotification *)n{updateOverlay();}
+-(void)windowDidChangeBackingProperties:(NSNotification *)n{[view refresh];updateOverlay();}
+-(void)windowDidMiniaturize:(NSNotification *)n{pp_event(4,0,0,6);pp_save();view.image=nil;pp_image(0,NULL);updateOverlay();}
+-(void)windowDidDeminiaturize:(NSNotification *)n{[view refresh];updateOverlay();}
+-(void)applicationDidChangeScreenParameters:(NSNotification *)n{readDisplays();[view refresh];updateOverlay();}
+-(BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible{[editor deminiaturize:nil];[editor makeKeyAndOrderFront:nil];return YES;}
+-(void)applicationWillTerminate:(NSNotification *)n{pp_event(4,0,0,6);if(!smoke)pp_save();for(int i=0;i<3;i++)if(keys[i])UnregisterEventHotKey(keys[i]);}
+@end
+int pp_run(int test){
+    @autoreleasepool{
+        smoke=test;
+        NSApplication *app=[NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        Delegate *delegate=[Delegate new];
+        app.delegate=delegate;
+        [app run];
+        app.delegate=nil;
+    }
+    return 0;
+}
