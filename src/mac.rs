@@ -46,7 +46,7 @@ pub fn run() {
 extern "C" fn pp_screen(i: usize, count: usize, w: i32, h: i32) {
     with(|app| {
         app.ui.screens.resize(count, Screen::default());
-        app.ui.screens[i] = Screen { x: 0, y: 0, w, h };
+        app.ui.screens[i] = Screen { w, h };
         if app.ui.cfg.screen >= count {
             app.ui.cfg.screen = 0
         }

@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -13,6 +13,7 @@ jobs:
       - run: cargo test --locked
       - run: bash macos/build.sh
       - run: dist/Pinpoint.app/Contents/MacOS/Pinpoint --smoke-test
+        timeout-minutes: 2
       - uses: actions/upload-artifact@v7
         with:
           name: macOS

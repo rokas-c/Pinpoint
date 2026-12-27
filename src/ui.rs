@@ -69,7 +69,9 @@ impl Hit {
 }
 #[derive(Clone, Copy, Default)]
 pub struct Screen {
+    #[cfg(windows)]
     pub x: i32,
+    #[cfg(windows)]
     pub y: i32,
     pub w: i32,
     pub h: i32,
@@ -621,11 +623,7 @@ impl Ui {
             let pix = &self.thumbs[i].1;
             g.reticle(pix, 39, y, g.s * (28. / pix.width() as f32).min(1.5));
             let mut t = p.name.clone();
-            let max_name = if hover || self.hover == Remove(i) {
-                78
-            } else {
-                105
-            };
+            let max_name = if self.cfg.presets.len() > 1 { 78 } else { 105 };
             if g.width(&t, 15, 1) > max_name {
                 while g.width(&t, 15, 1) > max_name - 15 {
                     t.pop();
@@ -633,15 +631,23 @@ impl Ui {
                 t.push('…')
             }
             g.text(68, y, &t, 15, 1, if chosen { WHITE } else { INK });
-            if dragging.is_none()
-                && (hover || self.hover == Remove(i))
-                && self.cfg.presets.len() > 1
-            {
+            if dragging.is_none() && self.cfg.presets.len() > 1 {
                 let hot = self.hit(146, y - 17, 30, 34, Remove(i));
                 if hot {
                     g.dot(161, y, 14, 0x632837)
                 }
-                g.icon(161, y, "trash", if hot { 0xff8090 } else { MUTED });
+                g.icon(
+                    161,
+                    y,
+                    "trash",
+                    if hot {
+                        0xff8090
+                    } else if hover || chosen {
+                        0xc4d8f2
+                    } else {
+                        0x77809a
+                    },
+                );
             }
             {
                 for dx in [-2, 2] {
@@ -1211,10 +1217,12 @@ mod tests {
     fn editor_views() {
         let mut u = ui();
         u.screens[0] = Screen {
-            x: 0,
-            y: 0,
             w: 2560,
             h: 1440,
+            #[cfg(windows)]
+            x: 0,
+            #[cfg(windows)]
+            y: 0,
         };
         u.shortcuts = [Some('X'), Some('N'), Some('E')];
         let mut g = Canvas::new(1.);
@@ -1327,6 +1335,24 @@ mod tests {
         u.checkpoint();
         u.shortcut('y');
         assert_eq!(u.cfg.current().design.v[0], 8)
+    }
+    #[test]
+    fn row_actions_use_separate_hit_areas() {
+        let mut u = ui();
+        let mut g = Canvas::new(1.);
+        u.draw(&mut g);
+        assert_eq!(u.at(188, 201).action, Select(1));
+        assert_eq!(u.at(161, 201).action, Remove(1));
+        u.press(u.at(161, 201), 161, 201);
+        assert_eq!(u.panel, Panel::Delete);
+        u.draw(&mut g);
+        assert_eq!(u.at(690, 607).action, Close);
+        u.enter();
+        u.checkpoint();
+        assert_eq!(u.cfg.presets.len(), 5);
+        assert_eq!(u.cfg.presets[1].name, "Halo");
+        u.click(Undo);
+        assert_eq!(u.cfg.presets[1].name, "Pinprick");
     }
     #[test]
     fn custom_preset_is_independent() {

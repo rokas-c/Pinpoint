@@ -385,6 +385,10 @@ impl Host {
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 if self.ui.drag.is_some() {
+                    if msg == WM_LBUTTONUP {
+                        let (x, y) = self.coords(l);
+                        self.ui.motion(x, y);
+                    }
                     self.ui.release(msg == WM_LBUTTONUP);
                     if msg == WM_LBUTTONUP {
                         ReleaseCapture();
