@@ -1,0 +1,14 @@
+name: Test app targeting on Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo build --locked --release
+      - name: Check tracking and per-pixel transparency on a clean desktop
+        run: pwsh -NoProfile -STA -File tests/windows.ps1
