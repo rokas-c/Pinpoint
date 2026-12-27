@@ -4,7 +4,7 @@ A native Rust crosshair overlay for Windows x64 and macOS 12+ on Apple Silicon a
 
 [Download the latest release](https://github.com/rokas-c/Pinpoint/releases/latest) · [Build and test results](https://github.com/rokas-c/Pinpoint/actions/workflows/build.yml)
 
-![Pinpoint showing the Classic crosshair at 2× against the procedural Prism background](assets/preview.png)
+![Pinpoint showing the Classic crosshair in the transparent editor with Grid at 2×](assets/preview.png)
 
 ## Get started
 
@@ -15,9 +15,20 @@ A native Rust crosshair overlay for Windows x64 and macOS 12+ on Apple Silicon a
 
 The Windows app is unsigned. The Mac app is ad hoc signed and has no Apple notarization. Your operating system may ask you to verify the app or block it. You can also build from source.
 
-Choose a preset and **minimize to play**. Closing the window exits the app.
+## Choose where the crosshair appears
 
-While the editor is in front and covers the aiming point, the real overlay hides to keep the controls clear. Move the editor away from the center, switch to your game, or minimize to see the actual overlay. The overlay never takes focus or receives mouse input. Use borderless or windowed mode. Exclusive fullscreen or a game that blocks overlays may prevent it from appearing. Check the rules of the games you play.
+Click **Global · Display 1** in the top toolbar. This button shows the current target.
+
+- **Global** keeps the crosshair on the selected monitor whenever the overlay is enabled, even over the editor. Pick the monitor in Settings.
+- **Only while an app is in front** follows the foreground window of the chosen running game or app. Switch away and the overlay disappears. Switch back and it returns. Open the game first and click **Refresh** if needed. If you have multiple windows of the same app, the selection applies to the app, not one specific window.
+
+Minimize the editor while playing. Closing Pinpoint stops the overlay. Use borderless or windowed mode. Exclusive fullscreen, games that restrict overlays, or windows the OS cannot identify may prevent it from appearing. Check your game's rules before use.
+
+## Full-window glass
+
+**Settings → Glass tint** adjusts the entire editor from 22% to 100%. Lower values let more of the desktop show through. Higher values give labels more contrast. The slider has no effect on the crosshair itself.
+
+On Windows the editor uses per-pixel transparency and requests system acrylic blur where available. On macOS it uses AppKit's glass effect when supported and a visual effect view on older releases. The amount of blur varies with the OS, graphics environment and transparency settings. No screenshots of the desktop are used for this effect.
 
 ## Editing
 
@@ -29,7 +40,7 @@ While the editor is in front and covers the aiming point, the real overlay hides
 - Each of **Lines**, **Dot**, **Ring** and **Outline** has a separate switch, opacity and color. The four arrow buttons show or hide individual arms. Switch Lines off entirely for a standalone dot or ring.
 - Click a value to enter a number and press Enter. To fine-tune by one unit, hover over a slider and use the mouse wheel or arrow keys. Escape cancels a numeric edit.
 - Click the hex value or rainbow circle to select a custom color. Paste a six-digit hex code and click Apply.
-- The preview zoom only changes the editor. Choose 1× for actual physical pixels. Large reticles scale down to fit. Click the scene name to choose Prism, Graphite, Snow or Grid.
+- The preview zoom only changes the editor. Choose 1× for actual physical pixels. Large reticles scale down to fit. Click the scene name to choose Grid, Prism, Graphite or Snow. Grid is the first preview on a fresh install or upgrade from 1.1.
 - In **Settings**, choose a monitor or enter X and Y offsets in physical pixels. Positive values move the reticle right and down. Center overlay resets both offsets.
 
 ## Shortcuts
@@ -47,7 +58,9 @@ While the editor is in front and covers the aiming point, the real overlay hides
 
 If another application already uses a combination, Pinpoint tries alternate letters. Settings shows the shortcuts actually registered in this session.
 
-On macOS, Ctrl + Option replaces Ctrl + Alt. Settings save locally in `~/Library/Application Support/Pinpoint/profiles.json` on macOS and `%LOCALAPPDATA%\Pinpoint\profiles.json`. To back up presets, close Pinpoint and copy this file. To return to factory defaults, close Pinpoint and rename the file.
+The app saves presets, the preview, glass tint and the selected app identifier locally. Windows uses an executable path and macOS uses the bundle identifier or executable path. After transferring settings to a different machine, reselect the app if its path has changed.
+
+Settings save locally in `~/Library/Application Support/Pinpoint/profiles.json` on macOS and `%LOCALAPPDATA%\Pinpoint\profiles.json`. To back up presets, close Pinpoint and copy this file. To return to factory defaults, close Pinpoint and rename the file.
 
 ## Implementation and build
 
@@ -66,4 +79,6 @@ cargo build --locked --release
 
 By default Cargo writes the binary to `target\release\pinpoint.exe`. To embed the Explorer icon and version metadata, make rc.exe (MSVC) or windres with its preprocessor (GNU) available on PATH. With a standalone windres and Git for Windows' cat.exe on PATH, set `$env:PINPOINT_PREPROCESSOR='cat.exe'` before building. Missing resource tools only affect the executable metadata and icon.
 
-The release was compiled for x86_64-pc-windows-gnu. Dependency notices are in THIRD-PARTY-NOTICES.txt.
+The overlay uses Windows foreground and location events. On macOS it listens for workspace changes and checks window geometry four times per second while a selected app is in front. Global mode does not poll. The Mac adapter reads the front app's on-screen window bounds, which can include title bars. Use an offset for games with custom frames.
+
+Dependency notices are in THIRD-PARTY-NOTICES.txt.
