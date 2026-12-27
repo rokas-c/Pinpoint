@@ -5,7 +5,8 @@
 extern void pp_screen(size_t,size_t,int,int);
 extern void pp_binding(size_t,unsigned);
 extern const unsigned char *pp_image(float,int *);
-extern const unsigned char *pp_overlay(int *);
+extern const unsigned char *pp_overlay(int *,const char *);
+extern void pp_app(const char *,const char *);
 extern void pp_save(void);
 extern int pp_event(int,int,int,int);
 
@@ -16,6 +17,20 @@ static BOOL smoke;
 static NSArray<NSScreen *> *displays;
 static EventHotKeyRef keys[3];
 static void updateOverlay(void);
+static NSTimer *trackingTimer;
+
+static NSString *appID(NSRunningApplication *app){
+    return app.bundleIdentifier ?: app.executableURL.path;
+}
+static void refreshApps(void){
+    pp_app(NULL,NULL);
+    for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications){
+        if(app.processIdentifier==NSRunningApplication.currentApplication.processIdentifier ||
+           app.activationPolicy!=NSApplicationActivationPolicyRegular || !appID(app).length || !app.localizedName.length)continue;
+        pp_app(appID(app).UTF8String,app.localizedName.UTF8String);
+    }
+    pp_app("",NULL);
+}
 
 static NSImage *bitmap(const unsigned char *bytes,int w,int h,NSSize points){
     // NSImage owns an independent copy. Rust may evict its cache on minimize.
@@ -74,6 +89,7 @@ static EditorView *view;
     NSPoint pt=[self convertPoint:event.locationInWindow fromView:nil];
     int x=lround(pt.x*1080/self.bounds.size.width);
     int y=lround((self.isFlipped?pt.y:self.bounds.size.height-pt.y)*732/self.bounds.size.height);
+    if(kind==0 && pp_event(10,x,y,0))refreshApps();
     [self changed:pp_event(kind,x,y,v)];
     if(kind==1){
         int cursor=pp_event(8,0,0,0);
@@ -125,21 +141,54 @@ static void readDisplays(void){
         pp_screen(i,displays.count,lround(s.frame.size.width*s.backingScaleFactor),lround(s.frame.size.height*s.backingScaleFactor));
     }
 }
-static void updateOverlay(void){
-    int info[4];
-    const unsigned char *buf=pp_overlay(info);
+// Quartz bounds are in points with origin at the top-left of the primary
+// display. Only geometry and owner IDs are used. No pixels or titles are read.
+static NSRect activeFrame(pid_t pid){
+    NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    for(NSDictionary *w in windows){
+        if([w[(__bridge NSString*)kCGWindowOwnerPID] intValue]!=pid ||
+           [w[(__bridge NSString*)kCGWindowLayer] intValue]!=0)continue;
+        CGRect r;
+        if(!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds],&r)||
+            r.size.width<32||r.size.height<32)continue;
+        return NSMakeRect(r.origin.x,NSMaxY(displays.firstObject.frame)-CGRectGetMaxY(r),r.size.width,r.size.height);
+    }
+    return NSZeroRect;
+}
+static void placeOverlay(BOOL movedOnly){
+    int info[5]={0};
+    NSRunningApplication *front=NSWorkspace.sharedWorkspace.frontmostApplication;
+    const unsigned char *buf=pp_overlay(info,appID(front).UTF8String);
+    if(!buf || !info[4]){
+        [trackingTimer invalidate];trackingTimer=nil;
+    }
     if(!buf || !displays.count){[overlay orderOut:nil];return;}
     NSScreen *s=displays[MIN((NSUInteger)info[0],displays.count-1)];
+    NSRect area=s.frame;
+    if(info[4]){
+        if(!trackingTimer){
+            trackingTimer=[NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t){placeOverlay(YES);}];
+            trackingTimer.tolerance=0.04;
+        }
+        area=activeFrame(front.processIdentifier);
+        if(NSIsEmptyRect(area)){[overlay orderOut:nil];return;}
+        s=nil;
+        for(NSScreen *candidate in displays){
+            if(NSPointInRect(NSMakePoint(NSMidX(area),NSMidY(area)),candidate.frame)){s=candidate;break;}
+        }
+        if(!s){[overlay orderOut:nil];return;}
+    }
     CGFloat d=s.backingScaleFactor;
-    NSPoint center=NSMakePoint(NSMinX(s.frame)+(floor(s.frame.size.width*d/2)+info[1])/d,
-                                NSMaxY(s.frame)-(floor(s.frame.size.height*d/2)+info[2])/d);
-    if(editor.isKeyWindow && !editor.miniaturized && NSPointInRect(center,editor.frame)){[overlay orderOut:nil];return;}
+    NSPoint center=NSMakePoint(NSMinX(area)+(floor(area.size.width*d/2)+info[1])/d,
+                                NSMaxY(area)-(floor(area.size.height*d/2)+info[2])/d);
     CGFloat size=info[3]/d;
     NSRect frame=NSMakeRect(center.x-size/2,center.y-size/2,size,size);
+    if(movedOnly&&overlay.visible&&NSEqualRects(frame,overlay.frame))return;
     [overlay setFrame:frame display:NO];
     sprite.image=bitmap(buf,info[3],info[3],frame.size);
     [overlay orderFrontRegardless];
 }
+static void updateOverlay(void){placeOverlay(NO);}
 static OSStatus hotkey(EventHandlerCallRef handler,EventRef event,void *ref){
     EventHotKeyID kid={0};
     if(GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(kid),NULL,&kid)!=noErr||kid.signature!='Ppnt')return eventNotHandledErr;
@@ -179,7 +228,24 @@ static void setupKeys(void){
     view=[[EditorView alloc]initWithFrame:rect];
     view.imageScaling=NSImageScaleAxesIndependently;view.wantsLayer=YES;
     view.layer.cornerRadius=16;view.layer.masksToBounds=YES;
-    editor.contentView=view;[editor center];
+    editor.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    NSView *surface=nil;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if(@available(macOS 26.0,*)){
+        NSGlassEffectView *glass=[[NSGlassEffectView alloc]initWithFrame:rect];
+        glass.cornerRadius=22;glass.contentView=view;surface=glass;
+    }
+#endif
+    if(!surface){
+        NSVisualEffectView *effect=[[NSVisualEffectView alloc]initWithFrame:rect];
+        effect.blendingMode=NSVisualEffectBlendingModeBehindWindow;
+        effect.material=NSVisualEffectMaterialHUDWindow;
+        effect.state=NSVisualEffectStateActive;
+        effect.wantsLayer=YES;effect.layer.cornerRadius=22;effect.layer.masksToBounds=YES;
+        [effect addSubview:view];surface=effect;
+    }
+    view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    editor.contentView=surface;[editor center];
     overlay=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,24,24) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
     overlay.opaque=NO;overlay.hasShadow=NO;overlay.backgroundColor=NSColor.clearColor;
     overlay.ignoresMouseEvents=YES;overlay.hidesOnDeactivate=NO;overlay.level=NSStatusWindowLevel;
@@ -188,6 +254,10 @@ static void setupKeys(void){
     sprite.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;overlay.contentView=sprite;
     editor.delegate=self;
     setupKeys();
+    NSNotificationCenter *events=NSWorkspace.sharedWorkspace.notificationCenter;
+    for(NSString *event in @[NSWorkspaceDidActivateApplicationNotification,NSWorkspaceDidHideApplicationNotification,NSWorkspaceDidTerminateApplicationNotification,NSWorkspaceActiveSpaceDidChangeNotification]){
+        [events addObserverForName:event object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){dispatch_async(dispatch_get_main_queue(),^{updateOverlay();});}];
+    }
     [view refresh];
     if(smoke){
         updateOverlay();
@@ -196,6 +266,11 @@ static void setupKeys(void){
         if(fabs(NSMidX(overlay.frame)-NSMidX(displays.firstObject.frame))>1)exit(23);
         pp_event(7,0,0,1);updateOverlay();if(overlay.visible)exit(24);
         pp_event(7,0,0,1);pp_event(7,0,0,2);updateOverlay();if(!overlay.visible)exit(25);
+        pp_app(NULL,NULL);pp_app("invalid.test.application","Test");pp_app("",NULL);
+        pp_event(0,600,40,0);[view refresh];pp_event(0,365,291,0);
+        updateOverlay();if(overlay.visible)exit(27);
+        [view refresh];pp_event(0,600,40,0);[view refresh];pp_event(0,360,189,0);
+        updateOverlay();if(!overlay.visible)exit(28);
         NSLog(@"Pinpoint macOS smoke test passed");
         exit(0);
     }

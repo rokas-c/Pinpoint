@@ -3,9 +3,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::{draw, model, ui};
 use draw::{Canvas, H, W};
-use model::Config;
+use model::{Config, Target};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
 };
@@ -15,9 +15,15 @@ use windows_sys::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::{
-            DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Threading::CreateMutexW,
+            DataExchange::*,
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Memory::*,
+            Threading::{
+                CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
         },
-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     w,
 };
@@ -36,9 +42,145 @@ struct Host {
     saved: Config,
     dirty: bool,
     last: Option<(model::Design, i32, i32)>,
+    hooks: Vec<HWINEVENTHOOK>,
+    focused: HWND,
 }
 thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
 
+thread_local! {static NOTIFY:Cell<HWND>=const{Cell::new(null_mut())};}
+const FOCUS: u32 = WM_APP + 12;
+
+unsafe fn target_for(hwnd: HWND) -> Option<Target> {
+    if hwnd.is_null() || IsWindowVisible(hwnd) == 0 {
+        return None;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == std::process::id() || pid == 0 {
+        return None;
+    }
+    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if process.is_null() {
+        return None;
+    }
+    let mut path = vec![0u16; 32768];
+    let mut n = path.len() as u32;
+    let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut n);
+    CloseHandle(process);
+    if ok == 0 {
+        return None;
+    }
+    let filename = String::from_utf16_lossy(&path[..n as usize]);
+    let name = std::path::Path::new(&filename)
+        .file_stem()?
+        .to_string_lossy()
+        .to_string();
+    Some(Target {
+        name,
+        id: filename.to_lowercase(),
+    })
+}
+unsafe fn running_apps() -> Vec<Target> {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0
+            || GetWindowTextLengthW(hwnd) == 0
+            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+        {
+            return 1;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast(),
+            4,
+        );
+        if cloaked == 0
+            && let Some(t) = target_for(hwnd)
+        {
+            (&mut *(data as *mut Vec<Target>)).push(t);
+        }
+        1
+    }
+    let mut list = Vec::<Target>::new();
+    EnumWindows(Some(collect), &mut list as *mut _ as isize);
+    list
+}
+unsafe fn center_for(hwnd: HWND, target: &Target) -> Option<(i32, i32)> {
+    if hwnd.is_null() || IsIconic(hwnd) != 0 || target_for(hwnd)?.id != target.id {
+        return None;
+    }
+    let mut r: RECT = zeroed();
+    if GetClientRect(hwnd, &mut r) == 0 || r.right < 1 || r.bottom < 1 {
+        return None;
+    }
+    let mut pos = POINT {
+        x: r.right / 2,
+        y: r.bottom / 2,
+    };
+    if ClientToScreen(hwnd, &mut pos) == 0 {
+        return None;
+    }
+    Some((pos.x, pos.y))
+}
+
+// Delivered out of process on our GUI thread. Do not query or paint inside
+// the OS event callback. Coalesce movement and re-read the current focus.
+unsafe extern "system" fn on_window(
+    _: HWINEVENTHOOK,
+    event: u32,
+    window: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if event == EVENT_OBJECT_LOCATIONCHANGE && (object != 0 || window != GetForegroundWindow()) {
+        return;
+    }
+    NOTIFY.with(|h| {
+        if !h.get().is_null() {
+            PostMessageW(h.get(), FOCUS, 0, 0);
+        }
+    });
+}
+
+// Use acrylic when available. Per-pixel transparency is independent of
+// the optional compositor effect and works without this entry point.
+unsafe fn frost(hwnd: HWND) {
+    #[repr(C)]
+    struct Accent {
+        state: u32,
+        flags: u32,
+        color: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        kind: u32,
+        data: *mut Accent,
+        len: usize,
+    }
+    type Apply = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
+    if let Some(proc) = GetProcAddress(
+        GetModuleHandleW(w!("user32.dll")),
+        c"SetWindowCompositionAttribute".as_ptr().cast(),
+    ) {
+        let apply: Apply = std::mem::transmute(proc);
+        let mut accent = Accent {
+            state: 4,
+            flags: 0,
+            color: 0x120f0908,
+            animation: 0,
+        };
+        let mut attr = Attribute {
+            kind: 19,
+            data: &mut accent,
+            len: size_of::<Accent>(),
+        };
+        apply(hwnd, &mut attr);
+    }
+}
 unsafe fn screens() -> Vec<Screen> {
     unsafe extern "system" fn collect(_: HMONITOR, _: HDC, rect: *mut RECT, ctx: LPARAM) -> BOOL {
         let r = *rect;
@@ -107,8 +249,8 @@ fn bgra(p: &mut tiny_skia::Pixmap) {
         c.swap(0, 2)
     }
 }
-unsafe fn upload(hwnd: HWND, x: i32, y: i32, mut img: tiny_skia::Pixmap) -> bool {
-    bgra(&mut img);
+unsafe fn upload(hwnd: HWND, x: i32, y: i32, img: &mut tiny_skia::Pixmap, editor: bool) -> bool {
+    bgra(img);
     let size = SIZE {
         cx: img.width() as i32,
         cy: img.height() as i32,
@@ -145,7 +287,7 @@ unsafe fn upload(hwnd: HWND, x: i32, y: i32, mut img: tiny_skia::Pixmap) -> bool
     let ok = UpdateLayeredWindow(
         hwnd,
         null_mut(),
-        &pos,
+        if editor { null() } else { &pos },
         &size,
         dc,
         &POINT { x: 0, y: 0 },
@@ -160,31 +302,59 @@ unsafe fn upload(hwnd: HWND, x: i32, y: i32, mut img: tiny_skia::Pixmap) -> bool
 }
 impl Host {
     unsafe fn sync(&mut self) {
+        let watch = self.ui.cfg.target.is_some() && self.ui.cfg.enabled;
+        if watch && self.hooks.is_empty() {
+            for event in [
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_MOVESIZEEND,
+                EVENT_SYSTEM_MINIMIZEEND,
+                EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_OBJECT_LOCATIONCHANGE,
+            ] {
+                let hook = SetWinEventHook(
+                    event,
+                    event,
+                    null_mut(),
+                    Some(on_window),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                if !hook.is_null() {
+                    self.hooks.push(hook)
+                }
+            }
+            if self.hooks.len() < 5 {
+                SetTimer(self.editor, 2, 250, None);
+            }
+        } else if !watch {
+            self.stop_tracking()
+        }
         let cfg = &self.ui.cfg;
+        let front = GetForegroundWindow();
         let m = self.ui.screens[cfg.screen];
-        let (x, y) = (m.x + m.w / 2 + cfg.offset[0], m.y + m.h / 2 + cfg.offset[1]);
-        let mut r: RECT = zeroed();
-        GetWindowRect(self.editor, &mut r);
-        let covered = GetForegroundWindow() == self.editor
-            && IsIconic(self.editor) == 0
-            && x >= r.left
-            && x < r.right
-            && y >= r.top
-            && y < r.bottom;
-        if !cfg.enabled || covered {
+        let center = match &cfg.target {
+            Some(target) if cfg.enabled => center_for(front, target),
+            None if cfg.enabled => Some((m.x + m.w / 2, m.y + m.h / 2)),
+            _ => None,
+        };
+        let Some((cx, cy)) = center else {
             if IsWindowVisible(self.overlay) != 0 {
                 ShowWindow(self.overlay, SW_HIDE);
             }
+            self.focused = null_mut();
             return;
-        }
+        };
+        let (x, y) = (cx + cfg.offset[0], cy + cfg.offset[1]);
         let state = (cfg.current().design.clone(), x, y);
         if self.last.as_ref() != Some(&state) {
-            if !upload(self.overlay, x, y, state.0.raster()) {
+            if !upload(self.overlay, x, y, &mut state.0.raster(), false) {
                 return;
             }
             self.last = Some(state)
         }
-        if IsWindowVisible(self.overlay) == 0 {
+        if IsWindowVisible(self.overlay) == 0 || self.focused != front {
+            self.focused = front;
             SetWindowPos(
                 self.overlay,
                 HWND_TOPMOST,
@@ -195,6 +365,12 @@ impl Host {
                 SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
+    }
+    unsafe fn stop_tracking(&mut self) {
+        for h in self.hooks.drain(..) {
+            UnhookWinEvent(h);
+        }
+        KillTimer(self.editor, 2);
     }
     unsafe fn changed(&mut self) {
         self.ui.checkpoint();
@@ -224,26 +400,11 @@ impl Host {
     }
     unsafe fn paint(&mut self) {
         let mut ps: PAINTSTRUCT = zeroed();
-        let dc = BeginPaint(self.editor, &mut ps);
+        BeginPaint(self.editor, &mut ps);
         if IsIconic(self.editor) == 0 {
             let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
             self.ui.draw(g);
-            bgra(&mut g.pix);
-            let (w, h) = (g.pix.width() as i32, g.pix.height() as i32);
-            SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                w as u32,
-                h as u32,
-                0,
-                0,
-                0,
-                h as u32,
-                g.pix.data().as_ptr().cast(),
-                &bitmap(w, h),
-                DIB_RGB_COLORS,
-            );
+            upload(self.editor, 0, 0, &mut g.pix, true);
         }
         EndPaint(self.editor, &ps);
     }
@@ -308,6 +469,8 @@ impl Host {
         match msg {
             WM_PAINT => self.paint(),
             WM_TIMER if w == 1 => self.save(),
+            WM_TIMER if w == 2 => self.sync(),
+            FOCUS => self.sync(),
             SYNC => {
                 if IsIconic(hwnd) != 0 {
                     self.canvas = None;
@@ -375,6 +538,9 @@ impl Host {
                         PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
                     }
                     _ => {
+                        if matches!(hit.action, Action::Scope | Action::Refresh) {
+                            self.ui.set_apps(running_apps());
+                        }
                         self.ui.press(hit, x, y);
                         if self.ui.drag.is_some() {
                             SetCapture(hwnd);
@@ -469,6 +635,8 @@ impl Host {
                 self.ui.finish_number();
                 self.dirty = self.saved != self.ui.cfg;
                 self.save();
+                self.stop_tracking();
+                NOTIFY.with(|h| h.set(null_mut()));
                 DestroyWindow(self.overlay);
                 for i in 1..=3 {
                     UnregisterHotKey(hwnd, i);
@@ -529,7 +697,7 @@ pub fn run() {
         let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let (r, scale) = layout(m, GetDpiForSystem());
         let editor = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | WS_EX_LAYERED,
             CLASS,
             w!("Pinpoint"),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
@@ -572,6 +740,8 @@ pub fn run() {
             (&pref as *const i32).cast(),
             4,
         );
+        frost(editor);
+        NOTIFY.with(|v| v.set(editor));
         let mut ui = Ui::new(Config::load(), screens());
         for (i, choices) in ["XHV", "NPL", "EJK"].iter().enumerate() {
             ui.shortcuts[i] = choices.chars().find(|&key| {
@@ -593,7 +763,14 @@ pub fn run() {
                 scale,
                 dirty: false,
                 last: None,
+                focused: null_mut(),
+                hooks: vec![],
             })
+        });
+        HOST.with(|c| {
+            let mut borrow = c.borrow_mut();
+            let host = borrow.as_mut().unwrap();
+            host.redraw();
         });
         ShowWindow(editor, SW_SHOW);
         SetForegroundWindow(editor);

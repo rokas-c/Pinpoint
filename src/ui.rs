@@ -17,6 +17,11 @@ pub enum Action {
     Rename,
     Trash,
     Settings,
+    Scope,
+    Global,
+    Pick(usize),
+    Page(i32),
+    Refresh,
     Close,
     Confirm,
     Reset,
@@ -51,6 +56,7 @@ pub enum Panel {
     Main,
     Menu,
     DisplayOptions,
+    Apps,
     Name,
     Delete,
     Revert,
@@ -79,6 +85,8 @@ pub struct Screen {
 pub struct Ui {
     pub cfg: Config,
     pub screens: Vec<Screen>,
+    pub apps: Vec<Target>,
+    page: usize,
     pub shortcuts: [Option<char>; 3],
     pointer: (i32, i32),
     reorder: Option<(usize, i32, i32)>,
@@ -109,6 +117,8 @@ impl Ui {
             pending_delete: 0,
             cfg,
             screens,
+            apps: Vec::new(),
+            page: 0,
             hover: None,
             drag: Option::None,
             shortcuts: [Option::None; 3],
@@ -245,9 +255,16 @@ impl Ui {
                 action: None,
             })
     }
+    pub fn set_apps(&mut self, mut items: Vec<Target>) {
+        items.sort_by_key(|a| (a.name.to_lowercase(), a.id.clone()));
+        items.dedup_by(|a, b| a.id == b.id);
+        self.page = 0;
+        self.apps = items;
+    }
     fn range(&self, k: usize) -> (i32, i32) {
         match k {
             8 => (0, 100),
+            11 => (22, 100),
             9 | 10 => (-500, 500),
             _ => LIMITS[k],
         }
@@ -256,6 +273,7 @@ impl Ui {
         let d = &self.cfg.current().design;
         match k {
             8 => d.layers[self.tab].alpha,
+            11 => self.cfg.tint,
             9 | 10 => self.cfg.offset[k - 9],
             _ => d.v[k],
         }
@@ -265,6 +283,7 @@ impl Ui {
         let value = n.clamp(lo, hi);
         match k {
             8 => self.cfg.edit().layers[self.tab].alpha = value,
+            11 => self.cfg.tint = value,
             9 | 10 => self.cfg.offset[k - 9] = value,
             _ => self.cfg.edit().v[k] = value,
         }
@@ -409,6 +428,24 @@ impl Ui {
             Redo => self.history_step(1),
             Reset => self.panel = Panel::Revert,
             Settings => self.panel = Panel::DisplayOptions,
+            Scope => {
+                self.page = 0;
+                self.panel = Panel::Apps
+            }
+            Refresh => self.page = 0,
+            Page(step) => {
+                self.page = (self.page as i32 + step)
+                    .clamp(0, self.apps.len().saturating_sub(1) as i32 / 6)
+                    as usize
+            }
+            Global => {
+                self.cfg.target = Option::None;
+                self.dismiss()
+            }
+            Pick(i) if i < self.apps.len() => {
+                self.cfg.target = Some(self.apps[i].clone());
+                self.dismiss()
+            }
             Close => self.dismiss(),
             Confirm => {
                 match self.panel {
@@ -500,7 +537,7 @@ impl Ui {
             let a = self.at(x, y).action;
             let lit = matches!(
                 a,
-                Scene | Zoom(_) | Tab(_) | Select(_) | Toggle | Layer | Shape(_) | Settings
+                Scope | Zoom(_) | Scene | Tab(_) | Select(_) | Toggle | Layer | Shape(_) | Settings
             );
             let changed = self.hover != a
                 || (lit && ((x - self.pointer.0).abs() + (y - self.pointer.1).abs() >= 5));
@@ -568,7 +605,7 @@ impl Ui {
         }
         let unit = match k {
             3 => "°",
-            8 => "%",
+            8 | 11 => "%",
             _ => " px",
         };
         let t = if edit {
@@ -586,7 +623,7 @@ impl Ui {
         );
     }
     fn sidebar(&mut self, g: &mut Canvas) {
-        g.translucent(0, 0, 224, H, 0, 0x293142, 65);
+        g.translucent(0, 0, 224, H, 22, 0x293142, 48);
         g.rect(223, 0, 1, H, 0, 0x353b4b);
         g.logo(23, 21);
         g.text(72, 40, "Pinpoint", 23, 2, INK);
@@ -704,7 +741,13 @@ impl Ui {
         g.icon(188, 699, "next", MUTED)
     }
     fn header(&mut self, g: &mut Canvas) {
-        let name = self.cfg.current().name.clone();
+        let mut name = self.cfg.current().name.clone();
+        if g.width(&name, 28, 2) > 206 {
+            while g.width(&name, 28, 2) > 177 {
+                name.pop();
+            }
+            name.push('…')
+        }
         let end = 256 + g.width(&name, 28, 2);
         if self.hit(253, 16, end - 210, 48, Rename) {
             g.dot(end + 23, 41, 15, 0x333847)
@@ -715,6 +758,36 @@ impl Ui {
             let hot = self.hit(end + 42, 24, 32, 32, Trash);
             g.icon(end + 58, 40, "trash", if hot { 0xe73949 } else { MUTED })
         }
+        let hot = self.hit(546, 21, 229, 38, Scope);
+        g.glass(
+            [546, 21, 229, 38],
+            19,
+            if hot { 0x405976 } else { 0x212e47 },
+            0.60,
+        );
+        let mut target = if let Some(t) = &self.cfg.target {
+            t.name.clone()
+        } else {
+            format!("Global  ·  Display {}", self.cfg.screen + 1)
+        };
+        if g.width(&target, 15, 1) > 155 {
+            while g.width(&target, 15, 1) > 138 {
+                target.pop();
+            }
+            target.push('…')
+        }
+        g.icon(
+            569,
+            40,
+            if self.cfg.target.is_some() {
+                "window"
+            } else {
+                "screen"
+            },
+            0x9bd5ff,
+        );
+        g.text(589, 40, &target, 15, 1, INK);
+        g.icon(754, 40, "down", MUTED);
         g.text(802, 40, "Overlay", 15, 1, INK);
         self.toggle(g, 873, 40, self.cfg.enabled, Toggle);
         g.rect(941, 28, 1, 24, 0, EDGE);
@@ -744,7 +817,16 @@ impl Ui {
             0x263855,
             if hot { 0.32 } else { 0.46 },
         );
-        g.icon(292, 319, "mountain", WHITE);
+        g.icon(
+            292,
+            319,
+            if self.cfg.scene == 0 {
+                "grid"
+            } else {
+                "mountain"
+            },
+            WHITE,
+        );
         g.text(310, 319, SCENES[self.cfg.scene], 14, 1, WHITE);
         g.icon(382, 320, "down", WHITE);
         g.glass([906, 302, 126, 34], 17, 0x251e44, 0.42);
@@ -772,6 +854,7 @@ impl Ui {
     }
     pub fn draw(&mut self, g: &mut Canvas) {
         self.hits.clear();
+        g.set_tint(self.cfg.tint);
         g.clear();
         g.pointer = self.pointer;
         self.hit(0, 0, W, 78, Move);
@@ -967,7 +1050,8 @@ impl Ui {
                 MUTED,
             )
         }
-        self.modal(g)
+        self.modal(g);
+        g.round_window();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1027,7 +1111,8 @@ impl Ui {
             return;
         }
         let (title, h, button) = match self.panel {
-            Panel::DisplayOptions => ("Settings", 490, "Done"),
+            Panel::DisplayOptions => ("Settings", 546, "Done"),
+            Panel::Apps => ("Show crosshair", 554, "Close"),
             Panel::Name => ("Rename preset", 216, "Save"),
             Panel::Color => ("Custom color", 422, "Apply"),
             Panel::Delete => ("Delete preset?", 212, "Delete"),
@@ -1035,16 +1120,152 @@ impl Ui {
             _ => return,
         };
         let y = (H - h) / 2;
-        g.translucent(0, 0, W, H, 0, 0x05060d, 140);
+        g.translucent(
+            0,
+            0,
+            W,
+            H,
+            0,
+            0x05060d,
+            if self.panel == Panel::DisplayOptions {
+                56
+            } else {
+                140
+            },
+        );
         self.hit(306, y, 468, h, Block);
         g.translucent(302, y + 2, 476, h + 6, 25, 0, 19);
-        g.rect(306, y, 468, h, 24, 0x23252f);
-        g.border(306, y, 468, h, 24, 0x545968);
+        g.glass([306, y, 468, h], 32, 0x191d29, 0.93);
         g.text(334, y + 39, title, 23, 2, INK);
         match self.panel {
+            Panel::Apps => {
+                let global = self.cfg.target.is_none();
+                let hover = self.hit(332, y + 71, 416, 58, Global);
+                g.glass(
+                    [332, y + 71, 416, 58],
+                    19,
+                    if global {
+                        0x195d9e
+                    } else if hover {
+                        0x414b63
+                    } else {
+                        0x2d3243
+                    },
+                    0.79,
+                );
+                g.icon(357, y + 100, "screen", INK);
+                g.text(
+                    381,
+                    y + 89,
+                    &format!("Global  ·  Display {}", self.cfg.screen + 1),
+                    16,
+                    1,
+                    INK,
+                );
+                g.text(
+                    381,
+                    y + 111,
+                    "Always on the selected monitor",
+                    14,
+                    0,
+                    0xd4e1f4,
+                );
+                if global {
+                    g.icon(722, y + 100, "check", WHITE)
+                }
+                g.text(335, y + 161, "Only while an app is in front", 16, 1, INK);
+                if self.hit(643, y + 142, 103, 36, Refresh) {
+                    g.translucent(643, y + 142, 103, 36, 16, WHITE, 20)
+                }
+                g.icon(662, y + 160, "reset", BLUE);
+                g.text(679, y + 160, "Refresh", 14, 1, BLUE);
+                if self.apps.is_empty() {
+                    g.center(540, y + 264, "No running apps found", 16, 1, INK);
+                    g.center(
+                        540,
+                        y + 296,
+                        "Open a game or app, then click Refresh.",
+                        14,
+                        0,
+                        MUTED,
+                    )
+                }
+                for row in 0..6 {
+                    let i = self.page * 6 + row;
+                    if i >= self.apps.len() {
+                        break;
+                    }
+                    let yy = y + 202 + row as i32 * 42;
+                    let hot = self.hit(332, yy - 20, 416, 40, Pick(i));
+                    let item = &self.apps[i];
+                    let selected = self.cfg.target.as_ref().is_some_and(|t| t.id == item.id);
+                    if selected || hot {
+                        g.translucent(
+                            332,
+                            yy - 20,
+                            416,
+                            40,
+                            13,
+                            if selected { BLUE } else { WHITE },
+                            if selected { 62 } else { 22 },
+                        )
+                    }
+                    g.icon(355, yy, "window", if selected { BLUE } else { MUTED });
+                    let mut name = item.name.clone();
+                    if g.width(&name, 15, 1) > 315 {
+                        while g.width(&name, 15, 1) > 298 {
+                            name.pop();
+                        }
+                        name.push('…')
+                    }
+                    g.text(380, yy, &name, 15, 1, INK);
+                    if selected {
+                        g.icon(722, yy, "check", BLUE)
+                    }
+                }
+                g.rect(334, y + 444, 412, 1, 0, EDGE);
+                g.text(
+                    335,
+                    y + 465,
+                    "The crosshair follows the active window’s center.",
+                    14,
+                    0,
+                    MUTED,
+                );
+                let pages = self.apps.len().div_ceil(6).max(1);
+                if pages > 1 {
+                    for (xx, step) in [(352, -1), (486, 1)] {
+                        let enabled = if step < 0 {
+                            self.page > 0
+                        } else {
+                            self.page + 1 < pages
+                        };
+                        if enabled && self.hit(xx - 19, y + 492, 38, 38, Page(step)) {
+                            g.dot(xx, y + 511, 17, 0x364459)
+                        }
+                        g.line(
+                            &[
+                                (xx - step * 2, y + 506),
+                                (xx + step * 3, y + 511),
+                                (xx - step * 2, y + 516),
+                            ],
+                            1.8,
+                            if enabled { BLUE } else { MUTED },
+                        );
+                    }
+                    g.center(
+                        419,
+                        y + 512,
+                        &format!("{} / {}", self.page + 1, pages),
+                        15,
+                        1,
+                        INK,
+                    )
+                }
+            }
             Panel::DisplayOptions => {
                 let m = self.screens[self.cfg.screen];
-                g.text(334, y + 96, "Display", 15, 1, INK);
+                g.text(334, y + 96, "Global", 15, 1, INK);
                 g.rect(427, y + 76, 319, 40, 9, 0x171a24);
                 g.center(
                     587,
@@ -1071,13 +1292,14 @@ impl Ui {
                 }
                 self.slider(g, 334, y + 155, 412, "Offset X", 9);
                 self.slider(g, 334, y + 203, 412, "Offset Y", 10);
-                g.rect(334, y + 238, 412, 1, 0, EDGE);
-                g.text(334, y + 267, "Global shortcuts", 17, 1, INK);
+                self.slider(g, 334, y + 253, 412, "Glass tint", 11);
+                g.rect(334, y + 294, 412, 1, 0, EDGE);
+                g.text(334, y + 323, "Global shortcuts", 17, 1, INK);
                 for (i, name) in ["Toggle overlay", "Next preset", "Show or minimize editor"]
                     .iter()
                     .enumerate()
                 {
-                    let yy = y + 302 + i as i32 * 33;
+                    let yy = y + 358 + i as i32 * 33;
                     g.text(334, yy, name, 15, 0, INK);
                     let t = if let Some(key) = self.shortcuts[i] {
                         shortcut_label(key)
@@ -1088,7 +1310,7 @@ impl Ui {
                 }
                 g.text(
                     334,
-                    y + 403,
+                    y + 459,
                     "Minimize to play. Closing Pinpoint stops the overlay.",
                     14,
                     0,
@@ -1134,6 +1356,7 @@ impl Ui {
                             + (x as f32 * scale) as usize
                             + i)
                             * 4;
+                        data[idx + 3] = 255;
                         data[idx..idx + 3].copy_from_slice(&[
                             (c >> 16) as u8,
                             (c >> 8) as u8,
@@ -1201,7 +1424,7 @@ impl Ui {
             }
             _ => {}
         }
-        if self.panel != Panel::DisplayOptions {
+        if !matches!(self.panel, Panel::DisplayOptions | Panel::Apps) {
             self.button(g, 510, y + h - 61, 110, "Cancel", Close, false)
         }
         self.button(g, 636, y + h - 61, 110, button, Confirm, true)
@@ -1224,11 +1447,22 @@ mod tests {
             #[cfg(windows)]
             y: 0,
         };
+        u.set_apps(vec![
+            Target {
+                id: "example".into(),
+                name: "Example game".into(),
+            },
+            Target {
+                id: "other".into(),
+                name: "Second app".into(),
+            },
+        ]);
         u.shortcuts = [Some('X'), Some('N'), Some('E')];
         let mut g = Canvas::new(1.);
         for (name, action) in [
             ("Pinpoint", None),
             ("settings", Settings),
+            ("apps", Scope),
             ("picker", Picker),
             ("ring", Tab(2)),
             ("dot", Tab(1)),
@@ -1237,7 +1471,17 @@ mod tests {
             u.escape();
             u.click(action);
             u.draw(&mut g);
-            assert!(g.pix.pixels().iter().all(|p| p.alpha() == 255));
+            assert!(
+                g.pix.pixels().iter().all(|p| p.red() <= p.alpha()
+                    && p.green() <= p.alpha()
+                    && p.blue() <= p.alpha())
+            );
+            assert!(
+                g.pix
+                    .pixels()
+                    .iter()
+                    .any(|p| p.alpha() > 0 && p.alpha() < 245)
+            );
             if let Some(dir) = std::env::var_os("PINPOINT_PREVIEWS") {
                 g.pix
                     .save_png(std::path::PathBuf::from(dir).join(format!("{name}.png")))
@@ -1353,6 +1597,35 @@ mod tests {
         assert_eq!(u.cfg.presets[1].name, "Halo");
         u.click(Undo);
         assert_eq!(u.cfg.presets[1].name, "Pinprick");
+    }
+    #[test]
+    fn legacy_defaults_and_targets() {
+        let mut old = serde_json::to_value(Config::default()).unwrap();
+        let data = old.as_object_mut().unwrap();
+        for key in ["target", "preview", "tint"] {
+            data.remove(key);
+        }
+        data.insert("scene".to_string(), serde_json::json!(0));
+        let cfg: Config = serde_json::from_value(old).unwrap();
+        assert_eq!(SCENES[cfg.scene], "Grid");
+        assert!(cfg.target.is_none());
+        assert_eq!(cfg.tint, 56);
+        let mut u = ui();
+        let target = Target {
+            id: "app-test".into(),
+            name: "Example".into(),
+        };
+        u.set_apps(vec![target.clone(), target.clone()]);
+        assert_eq!(u.apps.len(), 1);
+        u.click(Scope);
+        u.click(Pick(0));
+        let saved: Config = serde_json::from_slice(&serde_json::to_vec(&u.cfg).unwrap()).unwrap();
+        assert_eq!(saved.target, Some(target));
+        u.set_apps(vec![]);
+        assert!(u.cfg.target.is_some());
+        u.click(Scope);
+        u.click(Global);
+        assert!(u.cfg.target.is_none());
     }
     #[test]
     fn custom_preset_is_independent() {

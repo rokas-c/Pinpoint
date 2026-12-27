@@ -2,10 +2,14 @@
 //! copies every returned bitmap synchronously before another UI call.
 use crate::{
     draw::Canvas,
-    model::{Config, Design},
+    model::{Config, Design, Target},
     ui::{Action, Panel, Screen, Ui},
 };
-use std::{cell::RefCell, ptr};
+use std::{
+    cell::RefCell,
+    ffi::{CStr, c_char},
+    ptr,
+};
 use tiny_skia::Pixmap;
 
 struct App {
@@ -76,10 +80,33 @@ unsafe extern "C" fn pp_image(scale: f32, out: *mut i32) -> *const u8 {
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pp_overlay(out: *mut i32) -> *const u8 {
+unsafe extern "C" fn pp_app(id: *const c_char, name: *const c_char) {
+    with(|app| {
+        if id.is_null() {
+            app.ui.apps.clear()
+        } else if name.is_null() {
+            let list = std::mem::take(&mut app.ui.apps);
+            app.ui.set_apps(list)
+        } else {
+            let read = |p| unsafe { CStr::from_ptr(p) }.to_string_lossy().to_string();
+            app.ui.apps.push(Target {
+                id: read(id),
+                name: read(name),
+            })
+        }
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pp_overlay(out: *mut i32, front: *const c_char) -> *const u8 {
     with(|app| {
         let cfg = &app.ui.cfg;
         if !cfg.enabled {
+            return ptr::null();
+        }
+        if let Some(target) = &cfg.target
+            && (front.is_null()
+                || unsafe { CStr::from_ptr(front) }.to_bytes() != target.id.as_bytes())
+        {
             return ptr::null();
         }
         let d = &cfg.current().design;
@@ -92,6 +119,7 @@ unsafe extern "C" fn pp_overlay(out: *mut i32) -> *const u8 {
             cfg.offset[0],
             cfg.offset[1],
             pix.width() as i32,
+            cfg.target.is_some() as i32,
         ];
         unsafe { ptr::copy_nonoverlapping(v.as_ptr(), out, 4) }
         pix.data().as_ptr()
@@ -184,6 +212,7 @@ extern "C" fn pp_event(kind: i32, x: i32, y: i32, value: i32) -> i32 {
                 };
             }
             9 => return (u.input != Action::None) as i32,
+            10 => return matches!(u.at(x, y).action, Action::Scope | Action::Refresh) as i32,
             _ => return 0,
         }
         u.checkpoint();

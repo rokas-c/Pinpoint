@@ -36,6 +36,14 @@ pub struct Preset {
     pub design: Design,
     pub original: Design,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Target {
+    pub id: String,
+    pub name: String,
+}
+fn default_tint() -> i32 {
+    56
+}
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
     pub presets: Vec<Preset>,
@@ -43,7 +51,13 @@ pub struct Config {
     pub enabled: bool,
     pub screen: usize,
     pub offset: [i32; 2],
+    // A new field gives upgrades the Grid default without remapping old scene IDs.
+    #[serde(rename = "preview", default)]
     pub scene: usize,
+    #[serde(default = "default_tint")]
+    pub tint: i32,
+    #[serde(default)]
+    pub target: Option<Target>,
     pub zoom: i32,
 }
 impl Default for Config {
@@ -151,6 +165,8 @@ impl Default for Config {
             screen: 0,
             offset: [0, 0],
             scene: 0,
+            tint: default_tint(),
+            target: None,
             zoom: 2,
         }
     }
@@ -181,6 +197,7 @@ impl Config {
         settings.selected = settings.selected.min(settings.presets.len() - 1);
         settings.zoom = settings.zoom.clamp(1, 4);
         settings.scene = settings.scene.min(3);
+        settings.tint = settings.tint.clamp(22, 100);
         settings.offset = settings.offset.map(|n| n.clamp(-500, 500));
         for p in &mut settings.presets {
             p.name = p.name.chars().take(18).collect();

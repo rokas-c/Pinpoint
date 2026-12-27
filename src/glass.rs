@@ -55,6 +55,39 @@ pub fn backdrop(w: u32, h: u32) -> Pixmap {
     p
 }
 
+// Shape the outer lens and premultiply the entire editor, including the
+// sidebar and headers. Text is composited over this layer independently.
+pub fn window_surface(p: &mut Pixmap, s: f32, tint: i32) {
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    let r = 22. * s;
+    for (i, c) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (i % w) as f32 + 0.5;
+        let y = (i / w) as f32 + 0.5;
+        let a = x - x.clamp(r, w as f32 - r);
+        let b = y - y.clamp(r, h as f32 - r);
+        let d = r - (a * a + b * b).sqrt();
+        let coverage = (d + 0.5).clamp(0., 1.);
+        let rim = (1.35 - d / s).clamp(0., 1.);
+        let reflection = (1. - x / w as f32 - y / h as f32).abs();
+        let edge = (1. - d / (6. * s)).clamp(0., 1.).powi(3);
+        let highlight = rim * (33. + 101. * reflection) + edge * 14.;
+        let panel_x = if x < 652. * s { 450. } else { 854. };
+        let panel = inside_distance(
+            ((x / s - panel_x).abs() - 164.).max(0.),
+            ((y / s - 567.).abs() - 105.).max(0.),
+            30.,
+            false,
+        )
+        .clamp(0., 1.);
+        let a = ((tint as f32 / 100. + (panel * 0.09) + 0.25 * rim).min(1.) * coverage * 255.)
+            .round() as u8;
+        for v in &mut c[..3] {
+            *v = (((*v as f32 + highlight).min(255.) * a as f32 / 255.).round()) as u8
+        }
+        c[3] = a
+    }
+}
+
 // Parametric bands of colored light with a bright grazing edge and a soft falloff.
 pub fn prism(w: u32, h: u32) -> Pixmap {
     let mut img = Pixmap::new(w, h).unwrap();
@@ -169,6 +202,9 @@ impl Canvas {
                     (sx, sy.saturating_sub(radius)),
                     (sx, (sy + radius).min(h - 1)),
                 ];
+                let mask = (d + 0.5).clamp(0., 1.);
+                let alpha = pixels[idx + 3] as f32;
+                pixels[idx + 3] = (alpha + (255. - alpha) * opacity * mask).round() as u8;
                 for c in 0..3 {
                     let blurred = samples
                         .iter()
@@ -178,7 +214,7 @@ impl Canvas {
                     let light =
                         (blurred * (1. - opacity) + col[c] * opacity) * (1. + directional) + shine;
                     let base = pixels[idx + c] as f32;
-                    pixels[idx + c] = (base + (light - base) * (d + 0.5).clamp(0., 1.)) as u8;
+                    pixels[idx + c] = ((base + (light - base) * mask) as u8).min(pixels[idx + 3]);
                 }
             }
         }

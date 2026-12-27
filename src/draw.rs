@@ -10,7 +10,7 @@ pub const WHITE: u32 = 0xffffff;
 pub const EDGE: u32 = 0x3c404b;
 pub const W: i32 = 1080;
 pub const H: i32 = 732;
-pub const SCENES: [&str; 4] = ["Prism", "Graphite", "Snow", "Grid"];
+pub const SCENES: [&str; 4] = ["Grid", "Prism", "Graphite", "Snow"];
 
 pub fn color(c: u32) -> Color {
     Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
@@ -64,6 +64,7 @@ pub struct Canvas {
     pub pix: Pixmap,
     pub pointer: (i32, i32),
     base: Pixmap,
+    tint: i32,
     pub s: f32,
     fonts: Vec<Font>,
     glyphs: HashMap<(usize, u32, char), (Metrics, Vec<u8>)>,
@@ -108,19 +109,58 @@ impl Canvas {
             fonts,
             glyphs: HashMap::new(),
             scene: None,
+            tint: 0,
             base: crate::glass::backdrop(
                 (W as f32 * s).round() as u32,
                 (H as f32 * s).round() as u32,
             ),
             pointer: (-500, -500),
         };
-        // Static glass is refracted once at the native display resolution.
-        canvas.clear();
-        for x in [256, 660] {
-            canvas.glass([x, 432, 388, 270], 30, 0x262730, 0.59)
-        }
-        std::mem::swap(&mut canvas.base, &mut canvas.pix);
+        canvas.set_tint(56);
         canvas
+    }
+    pub fn set_tint(&mut self, percent: i32) {
+        if self.tint == percent {
+            return;
+        }
+        if self.tint != 0 {
+            self.base = crate::glass::backdrop(self.pix.width(), self.pix.height())
+        }
+        self.tint = percent;
+        self.clear();
+        // Bake refraction once per tint / DPI change. Desktop content itself
+        // is composited by the OS through this premultiplied surface.
+        for x in [256, 660] {
+            self.glass([x, 432, 388, 270], 30, 0x262730, 0.59)
+        }
+        crate::glass::window_surface(&mut self.pix, self.s, percent);
+        std::mem::swap(&mut self.base, &mut self.pix);
+    }
+    pub fn round_window(&mut self) {
+        let w = self.pix.width() as usize;
+        let h = self.pix.height() as usize;
+        let r = 22. * self.s;
+        let data = self.pix.data_mut();
+        for j in 0..r.ceil() as usize {
+            for i in 0..r.ceil() as usize {
+                let d = ((r - i as f32 - 0.5).powi(2) + (r - j as f32 - 0.5).powi(2)).sqrt();
+                if d <= r - 0.5 {
+                    continue;
+                }
+                let mask = (r + 0.5 - d).clamp(0., 1.);
+                for (x, y) in [
+                    (i, j),
+                    (w - 1 - i, j),
+                    (i, h - 1 - j),
+                    (w - 1 - i, h - 1 - j),
+                ] {
+                    let n = (x + y * w) * 4;
+                    for v in &mut data[n..n + 4] {
+                        *v = (*v as f32 * mask).round() as u8
+                    }
+                }
+            }
+        }
     }
     pub fn clear(&mut self) {
         self.pix.data_mut().copy_from_slice(self.base.data())
@@ -250,6 +290,22 @@ impl Canvas {
                     (-3 * d, 7)
                 );
             }
+            "grid" => {
+                for a in [-4, 4] {
+                    for b in [-4, 4] {
+                        self.border(x + a - 3, y + b - 3, 7, 7, 2, c)
+                    }
+                }
+            }
+            "screen" => {
+                self.border(x - 9, y - 7, 18, 12, 3, c);
+                l!((-4, 8), (4, 8));
+                l!((0, 5), (0, 8))
+            }
+            "window" => {
+                self.border(x - 9, y - 7, 18, 15, 3, c);
+                l!((-8, -2), (8, -2))
+            }
             "trash" => {
                 l!((-7, -4), (7, -4));
                 l!((-5, -4), (-4, 7), (4, 7), (5, -4));
@@ -338,6 +394,7 @@ impl Canvas {
                         continue;
                     }
                     let idx = ((yy * stride + xx) * 4) as usize;
+                    data[idx + 3] = (a + (data[idx + 3] as u32 * (255 - a) + 127) / 255) as u8;
                     for k in 0..3 {
                         data[idx + k] =
                             ((data[idx + k] as u32 * (255 - a) + col[k] * a + 127) / 255) as u8
@@ -354,9 +411,12 @@ impl Canvas {
         if self.scene.as_ref().map(|p| p.0) != Some(id) {
             let mut bg = Pixmap::new((w * s).round() as u32, (h * s).round() as u32).unwrap();
             let path = rounded(0., 0., w, h, 18.);
-            let mut p = paint([0, 0x262832, 0xe6e9ed, 0x313641][id]);
-            let src;
+            let mut p = paint([0, 0, 0x262832, 0xe6e9ed][id]);
             if id == 0 {
+                p.set_color_rgba8(10, 17, 30, 87)
+            }
+            let src;
+            if id == 1 {
                 src = crate::glass::prism(bg.width(), bg.height());
                 let a = w / src.width() as f32;
                 p.shader = Pattern::new(
@@ -368,22 +428,21 @@ impl Canvas {
                 );
             }
             bg.fill_path(&path, &p, FillRule::Winding, self.transform(), None);
-            if id == 3 {
-                for i in (12..785).step_by(24) {
-                    bg.fill_rect(
-                        Rect::from_xywh(i as f32, 5., 1., 262.).unwrap(),
-                        &paint(0x464c57),
-                        self.transform(),
-                        None,
-                    )
-                }
-                for i in (16..270).step_by(24) {
-                    bg.fill_rect(
-                        Rect::from_xywh(2., i as f32, 788., 1.).unwrap(),
-                        &paint(0x464c57),
-                        self.transform(),
-                        None,
-                    )
+            if id == 0 {
+                // The exact center lies in a cell, clear of the grid lines.
+                for (vertical, n, span) in [(true, 16, 272.), (false, 5, 792.)] {
+                    for i in -n..n {
+                        let mid = if vertical { w / 2. } else { h / 2. };
+                        let at = mid + (i as f32 + 0.5) * 24.;
+                        let mut grid = paint(WHITE);
+                        grid.set_color_rgba8(194, 220, 255, if i % 4 == 0 { 39 } else { 23 });
+                        let line = if vertical {
+                            Rect::from_xywh(at, 1., 1., span - 2.)
+                        } else {
+                            Rect::from_xywh(1., at, span - 2., 1.)
+                        };
+                        bg.fill_rect(line.unwrap(), &grid, self.transform(), None)
+                    }
                 }
             }
             self.scene = Some((id, bg));
