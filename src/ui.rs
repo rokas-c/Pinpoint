@@ -18,6 +18,8 @@ pub enum Action {
     Trash,
     Settings,
     Scope,
+    #[cfg(windows)]
+    Frost,
     Global,
     Pick(usize),
     Page(i32),
@@ -428,6 +430,8 @@ impl Ui {
             Redo => self.history_step(1),
             Reset => self.panel = Panel::Revert,
             Settings => self.panel = Panel::DisplayOptions,
+            #[cfg(windows)]
+            Frost => self.cfg.frost ^= true,
             Scope => {
                 self.page = 0;
                 self.panel = Panel::Apps
@@ -1264,6 +1268,11 @@ impl Ui {
                 }
             }
             Panel::DisplayOptions => {
+                #[cfg(windows)]
+                {
+                    g.text(611, y + 40, "Frost blur", 15, 1, MUTED);
+                    self.toggle(g, 704, y + 40, self.cfg.frost, Frost);
+                }
                 let m = self.screens[self.cfg.screen];
                 g.text(334, y + 96, "Global", 15, 1, INK);
                 g.rect(427, y + 76, 319, 40, 9, 0x171a24);

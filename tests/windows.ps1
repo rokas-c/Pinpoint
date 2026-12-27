@@ -47,6 +47,7 @@ function Start-Editor {
     Wait-Editor 500
     $b = [FixtureWindows]::Rect($hw)
     $script:scale = ($b.R - $b.L) / 1080
+    Write-Output "Window $($b.L) $($b.T) $($b.R) $($b.B), scale: $scale. Editor focused: $([FixtureWindows]::GetForegroundWindow() -eq $hw)"
 }
 function Stop-Editor {
     if ($hw -ne 0) {
@@ -88,9 +89,12 @@ try {
     Wait-Editor 700
     $red = Get-TintSample
     Write-Output "Glass samples $blue then $red"
-    Invoke-Click 894 40
+    [void][FixtureWindows]::SendMessageW($hw,786,1,0)
+    Wait-Editor 700
+    Write-Output "After toggle visible: $([FixtureWindows]::IsWindowVisible($overlay))"
     Stop-Editor
     $path = Join-Path $env:LOCALAPPDATA 'Pinpoint\profiles.json'
+    if (!(Test-Path $path)){throw "No profile, exit code $($proc.ExitCode)"}
     $cfg = Get-Content $path -Raw | ConvertFrom-Json
     if ($cfg.enabled -or $cfg.preview -ne 0) { throw 'Unexpected defaults or settings' }
     $cfg.enabled = $true

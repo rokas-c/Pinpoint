@@ -147,7 +147,7 @@ unsafe extern "system" fn on_window(
 
 // Use acrylic when available. Per-pixel transparency is independent of
 // the optional compositor effect and works without this entry point.
-unsafe fn frost(hwnd: HWND) {
+unsafe fn frost(hwnd: HWND, on: bool) {
     #[repr(C)]
     struct Accent {
         state: u32,
@@ -168,7 +168,7 @@ unsafe fn frost(hwnd: HWND) {
     ) {
         let apply: Apply = std::mem::transmute(proc);
         let mut accent = Accent {
-            state: 4,
+            state: if on { 4 } else { 0 },
             flags: 0,
             color: 0x120f0908,
             animation: 0,
@@ -542,6 +542,9 @@ impl Host {
                             self.ui.set_apps(running_apps());
                         }
                         self.ui.press(hit, x, y);
+                        if hit.action == Action::Frost {
+                            frost(hwnd, self.ui.cfg.frost)
+                        }
                         if self.ui.drag.is_some() {
                             SetCapture(hwnd);
                         }
@@ -740,9 +743,12 @@ pub fn run() {
             (&pref as *const i32).cast(),
             4,
         );
-        frost(editor);
+
         NOTIFY.with(|v| v.set(editor));
         let mut ui = Ui::new(Config::load(), screens());
+        if ui.cfg.frost {
+            frost(editor, true);
+        }
         for (i, choices) in ["XHV", "NPL", "EJK"].iter().enumerate() {
             ui.shortcuts[i] = choices.chars().find(|&key| {
                 RegisterHotKey(

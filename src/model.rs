@@ -57,6 +57,8 @@ pub struct Config {
     #[serde(default = "default_tint")]
     pub tint: i32,
     #[serde(default)]
+    pub frost: bool,
+    #[serde(default)]
     pub target: Option<Target>,
     pub zoom: i32,
 }
@@ -166,6 +168,7 @@ impl Default for Config {
             offset: [0, 0],
             scene: 0,
             tint: default_tint(),
+            frost: false,
             target: None,
             zoom: 2,
         }
