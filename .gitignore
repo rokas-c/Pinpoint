@@ -6,3 +6,4 @@
 profiles.json
 *.tmp
 .env
+/assets/scenes/*.jpg

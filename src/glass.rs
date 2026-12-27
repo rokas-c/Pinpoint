@@ -35,59 +35,6 @@ fn grain(i: usize) -> f32 {
     ((n ^ (n >> 15)).wrapping_mul(0x85ebca6b) >> 24) as f32 / 255. - 0.5
 }
 
-pub fn backdrop(w: u32, h: u32) -> Pixmap {
-    let mut p = Pixmap::new(w, h).unwrap();
-    for (i, pixel) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let x = (i as u32 % w) as f32 / w as f32;
-        let y = (i as u32 / w) as f32 / h as f32;
-        let left = 1. / (1. + ((x - 0.18) * 3.9).powi(2) + ((y - 0.28) * 3.).powi(2));
-        let right = 1. / (1. + ((x - 0.93) * 3.1).powi(2) + ((y - 0.42) * 3.4).powi(2));
-        let blue = 1. / (1. + ((x - 0.31) * 5.5).powi(2) + ((y - 0.46) * 6.5).powi(2));
-        let violet = 1. / (1. + ((x - 0.84) * 5.5).powi(2) + ((y - 0.52) * 6.5).powi(2));
-        let n = grain(i) * 2.;
-        pixel.copy_from_slice(&[
-            (7. + 5. * left + 16. * right + 55. * violet + 6. * blue + n) as u8,
-            (8. + 17. * left + 6. * right + 55. * blue + 8. * violet + n) as u8,
-            (13. + 39. * left + 23. * right + 92. * blue + 76. * violet + n) as u8,
-            255,
-        ]);
-    }
-    p
-}
-
-// Shape the outer lens and premultiply the entire editor, including the
-// sidebar and headers. Text is composited over this layer independently.
-pub fn window_surface(p: &mut Pixmap, s: f32, tint: i32) {
-    let (w, h) = (p.width() as usize, p.height() as usize);
-    let r = 22. * s;
-    for (i, c) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let x = (i % w) as f32 + 0.5;
-        let y = (i / w) as f32 + 0.5;
-        let a = x - x.clamp(r, w as f32 - r);
-        let b = y - y.clamp(r, h as f32 - r);
-        let d = r - (a * a + b * b).sqrt();
-        let coverage = (d + 0.5).clamp(0., 1.);
-        let rim = (1.35 - d / s).clamp(0., 1.);
-        let reflection = (1. - x / w as f32 - y / h as f32).abs();
-        let edge = (1. - d / (6. * s)).clamp(0., 1.).powi(3);
-        let highlight = rim * (33. + 101. * reflection) + edge * 14.;
-        let panel_x = if x < 652. * s { 450. } else { 854. };
-        let panel = inside_distance(
-            ((x / s - panel_x).abs() - 164.).max(0.),
-            ((y / s - 567.).abs() - 105.).max(0.),
-            30.,
-            false,
-        )
-        .clamp(0., 1.);
-        let a = ((tint as f32 / 100. + (panel * 0.09) + 0.25 * rim).min(1.) * coverage * 255.)
-            .round() as u8;
-        for v in &mut c[..3] {
-            *v = (((*v as f32 + highlight).min(255.) * a as f32 / 255.).round()) as u8
-        }
-        c[3] = a
-    }
-}
-
 // Parametric bands of colored light with a bright grazing edge and a soft falloff.
 pub fn prism(w: u32, h: u32) -> Pixmap {
     let mut img = Pixmap::new(w, h).unwrap();
@@ -186,13 +133,7 @@ impl Canvas {
                     / (1.
                         + ((x as f32 + dx - mx as f32 * s) / (85. * s)).powi(2)
                         + ((y as f32 + dy - my as f32 * s) / (65. * s)).powi(2));
-                let shine = (1. - fy).powi(4) * 12.
-                    + fy.powi(6) * 4.
-                    + edge * 12.
-                    + rim * (23. + 70. * (fx + fy - 1.).abs() + 95. * proximity)
-                    + proximity * 17.
-                    + directional * 82.
-                    + grain(i + j * w) * 1.6;
+                let shine = edge * 2. + rim * (10. + 10. * proximity) + proximity * 3.;
                 let idx = ((j + y) * stride + i + x) * 4;
                 let radius = (s * 3.) as usize;
                 let samples = [
@@ -211,8 +152,9 @@ impl Canvas {
                         .map(|(xx, yy)| src[(yy * w + xx) * 4 + c] as f32)
                         .sum::<f32>()
                         * 0.2;
-                    let light =
-                        (blurred * (1. - opacity) + col[c] * opacity) * (1. + directional) + shine;
+                    let light = (blurred * (1. - opacity) + col[c] * opacity)
+                        * (1. + directional * 0.16)
+                        + shine;
                     let base = pixels[idx + c] as f32;
                     pixels[idx + c] = ((base + (light - base) * mask) as u8).min(pixels[idx + 3]);
                 }

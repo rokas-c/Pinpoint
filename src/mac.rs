@@ -61,7 +61,7 @@ extern "C" fn pp_binding(i: usize, ch: u32) {
     with(|app| app.ui.shortcuts[i] = char::from_u32(ch).filter(|c| *c != '\0'))
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pp_image(scale: f32, out: *mut i32) -> *const u8 {
+unsafe extern "C" fn pp_image(scale: f32, out: *mut i32, animate: i32) -> *const u8 {
     with(|app| {
         if scale <= 0. {
             app.canvas = None;
@@ -71,10 +71,12 @@ unsafe extern "C" fn pp_image(scale: f32, out: *mut i32) -> *const u8 {
             app.canvas = Some(Canvas::new(scale))
         }
         let g = app.canvas.as_mut().unwrap();
+        g.motion.enabled = animate != 0;
         app.ui.draw(g);
         unsafe {
             out.write(g.pix.width() as i32);
             out.add(1).write(g.pix.height() as i32);
+            out.add(2).write(g.motion.active as i32);
         }
         g.pix.data().as_ptr()
     })
@@ -121,7 +123,7 @@ unsafe extern "C" fn pp_overlay(out: *mut i32, front: *const c_char) -> *const u
             pix.width() as i32,
             cfg.target.is_some() as i32,
         ];
-        unsafe { ptr::copy_nonoverlapping(v.as_ptr(), out, 4) }
+        unsafe { ptr::copy_nonoverlapping(v.as_ptr(), out, v.len()) }
         pix.data().as_ptr()
     })
 }
@@ -150,6 +152,7 @@ extern "C" fn pp_event(kind: i32, x: i32, y: i32, value: i32) -> i32 {
                         return 3;
                     }
                     Action::Quit => return 4,
+                    Action::ExitApp => return 6,
                     _ => u.press(hit, x, y),
                 }
             }
@@ -212,6 +215,12 @@ extern "C" fn pp_event(kind: i32, x: i32, y: i32, value: i32) -> i32 {
                 };
             }
             9 => return (u.input != Action::None) as i32,
+            11 => {
+                if let Some(g) = app.canvas.as_mut() {
+                    g.reload_scenes();
+                }
+                return 0;
+            }
             10 => return matches!(u.at(x, y).action, Action::Scope | Action::Refresh) as i32,
             _ => return 0,
         }

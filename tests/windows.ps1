@@ -54,7 +54,7 @@ function Start-Editor {
 }
 function Stop-Editor {
     if ($hw -ne 0) {
-        [void][FixtureWindows]::PostMessageW($hw,16,0,0)
+        [void][FixtureWindows]::PostMessageW($hw,0x800f,0,0)
         if (!$proc.WaitForExit(3000)) { throw 'App did not close' }
     }
 }

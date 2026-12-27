@@ -4,7 +4,7 @@
 
 extern void pp_screen(size_t,size_t,int,int);
 extern void pp_binding(size_t,unsigned);
-extern const unsigned char *pp_image(float,int *);
+extern const unsigned char *pp_image(float,int *,int);
 extern const unsigned char *pp_overlay(int *,const char *);
 extern void pp_app(const char *,const char *);
 extern void pp_save(void);
@@ -14,6 +14,10 @@ static NSWindow *editor;
 static NSPanel *overlay;
 static NSImageView *sprite;
 static BOOL smoke;
+static BOOL hidden;
+static NSStatusItem *statusItem;
+static void hideEditor(void);
+static void showEditor(void);
 static NSArray<NSScreen *> *displays;
 static EventHotKeyRef keys[3];
 static void updateOverlay(void);
@@ -52,6 +56,7 @@ static NSImage *bitmap(const unsigned char *bytes,int w,int h,NSSize points){
 
 @interface EditorView:NSImageView
 @property(strong) NSTimer *pending;
+@property(strong) NSTimer *frames;
 @property(strong) NSTrackingArea *tracking;
 -(void)refresh;
 -(void)changed:(int)code;
@@ -61,17 +66,22 @@ static EditorView *view;
 @implementation EditorView
 -(BOOL)acceptsFirstResponder{return YES;}
 -(void)refresh {
-    if(editor.miniaturized)return;
-    int dims[2];
+    if(hidden || editor.miniaturized){[self.frames invalidate]; self.frames=nil;return;}
+    int dims[3]={0};
     float scale=self.bounds.size.width/1080.0*editor.backingScaleFactor;
-    const unsigned char *buf=pp_image(scale,dims);
+    const unsigned char *buf=pp_image(scale,dims,!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
     if(buf) self.image=bitmap(buf,dims[0],dims[1],self.bounds.size);
+    if(dims[2] && !self.frames){
+        self.frames=[NSTimer timerWithTimeInterval:1./60. repeats:YES block:^(NSTimer *timer){[view refresh];}];
+        [NSRunLoop.mainRunLoop addTimer:self.frames forMode:NSRunLoopCommonModes];
+    }else if(!dims[2]){[self.frames invalidate];self.frames=nil;}
 }
 -(void)changed:(int)code{
     if(!code)return;
     if(code==2){[editor performWindowDragWithEvent:NSApp.currentEvent];return;}
     if(code==3){[editor miniaturize:nil];return;}
-    if(code==4){[NSApp terminate:nil];return;}
+    if(code==4){hideEditor();return;}
+    if(code==6){[NSApp terminate:nil];return;}
     if(code==1){
         updateOverlay();
         [self.pending invalidate];
@@ -109,7 +119,8 @@ static EditorView *view;
 -(BOOL)performKeyEquivalent:(NSEvent *)e{
     if(e.modifierFlags&NSEventModifierFlagCommand){
         NSString *s=e.charactersIgnoringModifiers.lowercaseString;
-        if([s isEqualToString:@"q"]||[s isEqualToString:@"w"]){[NSApp terminate:nil];return YES;}
+        if([s isEqualToString:@"q"]){[NSApp terminate:nil];return YES;}
+        if([s isEqualToString:@"w"]){hideEditor();return YES;}
         if([s isEqualToString:@"m"]){[editor miniaturize:nil];return YES;}
         if([s isEqualToString:@"v"] && pp_event(9,0,0,0)){[self text:[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString]];return YES;}
         if(s.length==1 && [@"zydr123456789" containsString:s]){
@@ -133,6 +144,44 @@ static EditorView *view;
     [self changed:pp_event(4,0,0,k)];
 }
 @end
+
+size_t pp_download(const char *url, unsigned char *buf, size_t capacity){
+    @autoreleasepool {
+        NSURL *source=[NSURL URLWithString:[NSString stringWithUTF8String:url]];
+        NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        config.timeoutIntervalForResource=18;
+        config.HTTPShouldSetCookies=NO;
+        NSURLSession *session=[NSURLSession sessionWithConfiguration:config];
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        __block NSData *result=nil;
+        [[session dataTaskWithURL:source completionHandler:^(NSData *data, NSURLResponse *res, NSError *err){
+            if(!err && data.length<=capacity && [(NSHTTPURLResponse*)res statusCode]==200)result=data;
+            dispatch_semaphore_signal(done);
+        }] resume];
+        dispatch_semaphore_wait(done,DISPATCH_TIME_FOREVER);
+        [session finishTasksAndInvalidate];
+        if(result.length)[result getBytes:buf length:result.length];
+        return result.length;
+    }
+}
+void pp_scene_ready(void){
+    dispatch_async(dispatch_get_main_queue(),^{pp_event(11,0,0,0);[view refresh];});
+}
+static void releaseEditor(void){
+    [view.frames invalidate];view.frames=nil;
+    [view.pending invalidate];view.pending=nil;
+    pp_event(4,0,0,6);if(!smoke)pp_save();
+    view.image=nil;pp_image(0,NULL,0);
+}
+static void hideEditor(void){
+    hidden=YES;[editor orderOut:nil];releaseEditor();updateOverlay();
+}
+static void showEditor(void){
+    hidden=NO;
+    if(editor.miniaturized)[editor deminiaturize:nil];
+    [view refresh];[editor makeKeyAndOrderFront:nil];[editor makeFirstResponder:view];
+    [NSApp activateIgnoringOtherApps:YES];updateOverlay();
+}
 
 static void readDisplays(void){
     displays=NSScreen.screens;
@@ -194,7 +243,7 @@ static OSStatus hotkey(EventHandlerCallRef handler,EventRef event,void *ref){
     if(GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(kid),NULL,&kid)!=noErr||kid.signature!='Ppnt')return eventNotHandledErr;
     if(kid.id==3){
         if(editor.keyWindow && !editor.miniaturized)[editor miniaturize:nil];
-        else{[editor deminiaturize:nil];[editor makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}
+        else showEditor();
     }else [view changed:pp_event(7,0,0,kid.id)];
     return noErr;
 }
@@ -222,6 +271,22 @@ static void setupKeys(void){
 @interface Delegate:NSObject<NSApplicationDelegate,NSWindowDelegate>
 @end
 @implementation Delegate
+-(void)showPinpoint:(id)sender{showEditor();}
+-(void)toggleSight:(id)sender{[view changed:pp_event(7,0,0,1)];}
+-(void)nextSight:(id)sender{[view changed:pp_event(7,0,0,2)];}
+-(void)installStatusMenu{
+    statusItem=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    statusItem.button.image=[NSImage imageWithSystemSymbolName:@"scope" accessibilityDescription:@"Pinpoint"];
+    if(!statusItem.button.image)statusItem.button.title=@"P";
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"Pinpoint"];
+    [menu addItemWithTitle:@"Open Pinpoint" action:@selector(showPinpoint:) keyEquivalent:@""].target=self;
+    [menu addItemWithTitle:@"Toggle crosshair" action:@selector(toggleSight:) keyEquivalent:@""].target=self;
+    [menu addItemWithTitle:@"Next preset" action:@selector(nextSight:) keyEquivalent:@""].target=self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Quit Pinpoint" action:@selector(terminate:) keyEquivalent:@"q"].target=NSApp;
+    statusItem.menu=menu;
+}
+-(BOOL)windowShouldClose:(NSWindow *)window{hideEditor();return NO;}
 -(void)applicationDidFinishLaunching:(NSNotification *)n{
     readDisplays();
     if(!displays.count)exit(21);
@@ -260,6 +325,7 @@ static void setupKeys(void){
     sprite.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;overlay.contentView=sprite;
     editor.delegate=self;
     setupKeys();
+    [self installStatusMenu];
     NSNotificationCenter *events=NSWorkspace.sharedWorkspace.notificationCenter;
     for(NSString *event in @[NSWorkspaceDidActivateApplicationNotification,NSWorkspaceDidHideApplicationNotification,NSWorkspaceDidTerminateApplicationNotification,NSWorkspaceActiveSpaceDidChangeNotification]){
         [events addObserverForName:event object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){dispatch_async(dispatch_get_main_queue(),^{updateOverlay();});}];
@@ -277,6 +343,13 @@ static void setupKeys(void){
         updateOverlay();if(overlay.visible)exit(27);
         [view refresh];pp_event(0,600,40,0);[view refresh];pp_event(0,360,189,0);
         updateOverlay();if(!overlay.visible)exit(28);
+        if(statusItem.menu.numberOfItems!=5)exit(29);
+        int flags[5]={0};
+        pp_event(0,600,40,0);[view refresh];pp_event(0,365,291,0);
+        if(!pp_overlay(flags,"invalid.test.application")||!flags[4])exit(30);
+        [view refresh];pp_event(0,600,40,0);[view refresh];pp_event(0,360,189,0);
+        hideEditor();if(view.image||view.frames)exit(31);
+        hidden=NO;[view refresh];if(!view.image)exit(32);
         NSLog(@"Pinpoint macOS smoke test passed on %@",NSStringFromClass(surface.class));
         exit(0);
     }
@@ -286,10 +359,10 @@ static void setupKeys(void){
 -(void)windowDidResignKey:(NSNotification *)n{updateOverlay();}
 -(void)windowDidMove:(NSNotification *)n{updateOverlay();}
 -(void)windowDidChangeBackingProperties:(NSNotification *)n{[view refresh];updateOverlay();}
--(void)windowDidMiniaturize:(NSNotification *)n{pp_event(4,0,0,6);pp_save();view.image=nil;pp_image(0,NULL);updateOverlay();}
+-(void)windowDidMiniaturize:(NSNotification *)n{releaseEditor();updateOverlay();}
 -(void)windowDidDeminiaturize:(NSNotification *)n{[view refresh];updateOverlay();}
 -(void)applicationDidChangeScreenParameters:(NSNotification *)n{readDisplays();[view refresh];updateOverlay();}
--(BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible{[editor deminiaturize:nil];[editor makeKeyAndOrderFront:nil];return YES;}
+-(BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible{showEditor();return YES;}
 -(void)applicationWillTerminate:(NSNotification *)n{pp_event(4,0,0,6);if(!smoke)pp_save();for(int i=0;i<3;i++)if(keys[i])UnregisterEventHotKey(keys[i]);}
 @end
 int pp_run(int test){

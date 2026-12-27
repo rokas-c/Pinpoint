@@ -1,0 +1,14 @@
+Optional preview sources from the publishers’ Steam galleries.
+Images belong to their respective owners and are fetched only on selection.
+
+cs2.jpg — Valve
+https://store.steampowered.com/app/730/
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/ss_bb2af3e83ac0385ff2055f2ab9697cdd83e351b7.jpg?t=1793054556
+
+rust.jpg — Facepunch Studios
+https://store.steampowered.com/app/252490/
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/252490/ss_e825b087b95e51c3534383cfd75ad6e8038147c3.1920x1080.jpg?t=1781536981
+
+tarkov.jpg — Battlestate Games
+https://store.steampowered.com/app/3932890/
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3932890/c394a10373a4e013e7664f0a0d23f710ef5c610a/ss_c394a10373a4e013e7664f0a0d23f710ef5c610a.1920x1080.jpg?t=1798297250

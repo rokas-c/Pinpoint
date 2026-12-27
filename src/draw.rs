@@ -3,14 +3,54 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use tiny_skia::*;
 
-pub const BLUE: u32 = 0x51aaff;
-pub const INK: u32 = 0xf5f6fb;
-pub const MUTED: u32 = 0xb6bac9;
+pub const BLUE: u32 = 0x78baff;
+pub const INK: u32 = 0xf8f8fa;
+pub const MUTED: u32 = 0xced0d4;
 pub const WHITE: u32 = 0xffffff;
-pub const EDGE: u32 = 0x3c404b;
+pub const EDGE: u32 = 0x515154;
 pub const W: i32 = 1080;
 pub const H: i32 = 732;
-pub const SCENES: [&str; 4] = ["Grid", "Prism", "Graphite", "Snow"];
+pub const SCENES: [&str; 7] = ["Grid", "Prism", "Graphite", "Snow", "CS2", "Rust", "Tarkov"];
+pub const SCENE_ORDER: [usize; 7] = [0, 4, 5, 6, 2, 3, 1];
+
+pub fn screenshot(id: usize, small: bool) -> Option<Pixmap> {
+    if !(4..=6).contains(&id) {
+        return None;
+    }
+    let path = crate::scenes::path(id);
+    if std::fs::metadata(&path).ok()?.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    decode(&std::fs::read(path).ok()?, small)
+}
+pub fn decode(source: &[u8], small: bool) -> Option<Pixmap> {
+    let mut jpeg = jpeg_decoder::Decoder::new(source);
+    jpeg.read_info().ok()?;
+    let size = jpeg.info()?;
+    if (size.width, size.height) != (1920, 1080) {
+        return None;
+    }
+    jpeg.set_max_decoding_buffer_size(16 * 1024 * 1024);
+    if small {
+        jpeg.scale(100, 56).ok()?;
+    }
+    let rgb = jpeg.decode().ok()?;
+    let info = jpeg.info()?;
+    if info.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+        return None;
+    }
+    let mut image = Pixmap::new(info.width.into(), info.height.into())?;
+    for (out, p) in image
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(rgb.as_chunks::<3>().0)
+    {
+        out.copy_from_slice(&[p[0], p[1], p[2], 255]);
+    }
+    Some(image)
+}
 
 pub fn color(c: u32) -> Color {
     Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
@@ -63,17 +103,20 @@ fn paint(c: u32) -> Paint<'static> {
 pub struct Canvas {
     pub pix: Pixmap,
     pub pointer: (i32, i32),
-    base: Pixmap,
-    tint: i32,
     pub s: f32,
     fonts: Vec<Font>,
     glyphs: HashMap<(usize, u32, char), (Metrics, Vec<u8>)>,
     scene: Option<(usize, Pixmap)>,
+    missing: bool,
+    previous_scene: Option<Pixmap>,
+    pub sheet: Option<Pixmap>,
+    pub motion: crate::motion::Motion,
+    tiles: [Option<Pixmap>; SCENES.len()],
 }
 impl Canvas {
     pub fn new(s: f32) -> Self {
         #[cfg(windows)]
-        let fonts = ["segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"]
+        let fonts = ["segoeui.ttf", "seguisb.ttf"]
             .iter()
             .map(|name| {
                 let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap())
@@ -103,38 +146,19 @@ impl Canvas {
             })
             .into_iter()
             .collect();
-        let mut canvas = Self {
+        Self {
             pix: Pixmap::new((W as f32 * s).round() as u32, (H as f32 * s).round() as u32).unwrap(),
             s,
             fonts,
             glyphs: HashMap::new(),
             scene: None,
-            tint: 0,
-            base: crate::glass::backdrop(
-                (W as f32 * s).round() as u32,
-                (H as f32 * s).round() as u32,
-            ),
+            missing: false,
+            previous_scene: None,
+            sheet: None,
+            motion: Default::default(),
+            tiles: std::array::from_fn(|_| None),
             pointer: (-500, -500),
-        };
-        canvas.set_tint(56);
-        canvas
-    }
-    pub fn set_tint(&mut self, percent: i32) {
-        if self.tint == percent {
-            return;
         }
-        if self.tint != 0 {
-            self.base = crate::glass::backdrop(self.pix.width(), self.pix.height())
-        }
-        self.tint = percent;
-        self.clear();
-        // Bake refraction once per tint / DPI change. Desktop content itself
-        // is composited by the OS through this premultiplied surface.
-        for x in [256, 660] {
-            self.glass([x, 432, 388, 270], 30, 0x262730, 0.59)
-        }
-        crate::glass::window_surface(&mut self.pix, self.s, percent);
-        std::mem::swap(&mut self.base, &mut self.pix);
     }
     pub fn round_window(&mut self) {
         let w = self.pix.width() as usize;
@@ -163,7 +187,9 @@ impl Canvas {
         }
     }
     pub fn clear(&mut self) {
-        self.pix.data_mut().copy_from_slice(self.base.data())
+        // Alpha zero makes layered windows click-through. At zero tint keep
+        // a single alpha step so the title bar and empty areas still work.
+        self.pix.fill(Color::from_rgba8(0, 0, 0, 1));
     }
     fn transform(&self) -> Transform {
         Transform::from_scale(self.s, self.s)
@@ -239,6 +265,20 @@ impl Canvas {
             "edit" => {
                 l!((-6, 6), (-5, 2), (4, -7), (7, -4), (-2, 5), (-6, 6));
                 l!((2, -5), (5, -2))
+            }
+            "download" => {
+                self.line(&[(x, y - 7), (x, y + 3)], 1.5, c);
+                self.line(&[(x - 4, y - 1), (x, y + 3), (x + 4, y - 1)], 1.5, c);
+                self.line(
+                    &[
+                        (x - 6, y + 4),
+                        (x - 6, y + 7),
+                        (x + 6, y + 7),
+                        (x + 6, y + 4),
+                    ],
+                    1.5,
+                    c,
+                );
             }
             "mountain" => {
                 l!((-8, 6), (-2, -4), (4, 6), (-8, 6));
@@ -317,37 +357,26 @@ impl Canvas {
         }
     }
     pub fn logo(&mut self, x: i32, y: i32) {
-        let shader = LinearGradient::new(
-            Point::from_xy(x as f32, y as f32),
-            Point::from_xy((x + 15) as f32, (y + 38) as f32),
-            vec![
-                GradientStop::new(0., color(0x49baff)),
-                GradientStop::new(1., color(0x0756f6)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        let p = Paint {
-            shader,
-            ..Default::default()
-        };
-        self.pix.fill_path(
-            &rounded(x as f32, y as f32, 38., 38., 11.),
-            &p,
-            FillRule::Winding,
-            self.transform(),
-            None,
-        );
         let (x, y) = (x + 19, y + 19);
-        self.circle(x, y, 10, 2., WHITE);
-        self.dot(x, y, 2, WHITE);
+        self.dot(x, y, 2, 0x3ff3e8);
+        for i in 0..4 {
+            let points: Vec<_> = (0..=10)
+                .map(|j| {
+                    let angle = TAU * (i as f32 / 4. + 0.048 + 0.0154 * j as f32);
+                    (
+                        x + (9. * angle.cos()).round() as i32,
+                        y + (9. * angle.sin()).round() as i32,
+                    )
+                })
+                .collect();
+            self.line(&points, 2.4, WHITE);
+        }
         for (i, j) in [(0, 1), (1, 0), (-1, 0), (0, -1)] {
             self.line(
-                &[(x + i * 7, y + j * 7), (x + i * 13, y + j * 13)],
+                &[(x + i * 6, y + j * 6), (x + i * 12, y + j * 12)],
                 2.,
-                WHITE,
-            )
+                0x3ff3e8,
+            );
         }
     }
     pub fn width(&self, t: &str, size: i32, f: usize) -> i32 {
@@ -404,38 +433,113 @@ impl Canvas {
             pen += m.advance_width;
         }
     }
+    pub fn scene_tile(&mut self, id: usize, x: i32, y: i32) {
+        if id == 0 {
+            self.translucent(x, y - 11, 40, 22, 4, 0, 124);
+            for k in 1..5 {
+                self.translucent(x + k * 8, y - 11, 1, 22, 0, WHITE, 44);
+            }
+            for k in [-4, 4] {
+                self.translucent(x, y + k, 40, 1, 0, WHITE, 44);
+            }
+            return;
+        }
+        if id >= 4 && self.tiles[id].is_none() {
+            self.tiles[id] = screenshot(id, true);
+            if self.tiles[id].is_none() {
+                self.icon(x + 20, y, "download", MUTED);
+                return;
+            }
+        }
+        let m = self.transform();
+        let tile = self.tiles[id].get_or_insert_with(|| match id {
+            1 => crate::glass::prism(96, 54),
+            2 | 3 => {
+                let mut p = Pixmap::new(1, 1).unwrap();
+                p.fill(color(if id == 2 { 0x37373a } else { 0xe6e9ed }));
+                p
+            }
+            _ => unreachable!(),
+        });
+        let mut brush = paint(0);
+        brush.shader = Pattern::new(
+            tile.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            1.,
+            Transform::from_row(
+                40. / tile.width() as f32,
+                0.,
+                0.,
+                22. / tile.height() as f32,
+                x as f32,
+                (y - 11) as f32,
+            ),
+        );
+        self.pix.fill_path(
+            &rounded(x as f32, (y - 11) as f32, 40., 22., 5.),
+            &brush,
+            FillRule::Winding,
+            m,
+            None,
+        );
+    }
+    pub fn reload_scenes(&mut self) {
+        if self.missing {
+            self.scene = None;
+        }
+    }
     pub fn preview(&mut self, id: usize) {
         let (w, h) = (792., 272.);
         let s = self.s;
         let (x, y) = ((256. * s).round() as i32, (80. * s).round() as i32);
         if self.scene.as_ref().map(|p| p.0) != Some(id) {
             let mut bg = Pixmap::new((w * s).round() as u32, (h * s).round() as u32).unwrap();
-            let path = rounded(0., 0., w, h, 18.);
-            let mut p = paint([0, 0, 0x262832, 0xe6e9ed][id]);
+            let path = rounded(0., 0., w, h, 14.);
+            let mut p = paint([0, 0, 0x232325, 0xe6e9ed][id.min(3)]);
             if id == 0 {
-                p.set_color_rgba8(10, 17, 30, 87)
+                p.set_color_rgba8(10, 10, 12, 104)
             }
-            let src;
-            if id == 1 {
-                src = crate::glass::prism(bg.width(), bg.height());
-                let a = w / src.width() as f32;
+            let image = if id == 1 {
+                Some(crate::glass::prism(bg.width(), bg.height()))
+            } else {
+                screenshot(id, false)
+            };
+            self.missing = id >= 4 && image.is_none();
+            if self.missing {
+                p.set_color_rgba8(20, 20, 22, 125);
+            }
+            if let Some(ref src) = image {
+                let (a, tx, ty) = if id == 4 {
+                    // Frame Mirage mid so the live reticle lands on the player by the boxes.
+                    let a = w / 1480.;
+                    (a, w * 0.5 - 754. * a, h * 0.5 - 554. * a)
+                } else {
+                    let a = w / src.width() as f32;
+                    (a, 0., (h - src.height() as f32 * a) / 2.)
+                };
                 p.shader = Pattern::new(
                     src.as_ref(),
                     SpreadMode::Pad,
                     FilterQuality::Bilinear,
                     1.,
-                    Transform::from_row(a, 0., 0., a, 0., (h - src.height() as f32 * a) / 2.),
+                    Transform::from_row(a, 0., 0., a, tx, ty),
                 );
             }
             bg.fill_path(&path, &p, FillRule::Winding, self.transform(), None);
             if id == 0 {
                 // The exact center lies in a cell, clear of the grid lines.
-                for (vertical, n, span) in [(true, 16, 272.), (false, 5, 792.)] {
+                for (vertical, n, span) in [(true, 16i32, 272.), (false, 5, 792.)] {
                     for i in -n..n {
                         let mid = if vertical { w / 2. } else { h / 2. };
                         let at = mid + (i as f32 + 0.5) * 24.;
                         let mut grid = paint(WHITE);
-                        grid.set_color_rgba8(194, 220, 255, if i % 4 == 0 { 39 } else { 23 });
+                        grid.set_color_rgba8(
+                            240,
+                            240,
+                            244,
+                            if (2 * i + 1).abs() % 8 == 3 { 29 } else { 16 },
+                        );
                         let line = if vertical {
                             Rect::from_xywh(at, 1., 1., span - 2.)
                         } else {
@@ -445,6 +549,7 @@ impl Canvas {
                     }
                 }
             }
+            self.previous_scene = self.scene.take().map(|(_, image)| image);
             self.scene = Some((id, bg));
         }
         self.pix.draw_pixmap(
@@ -455,6 +560,37 @@ impl Canvas {
             Transform::identity(),
             None,
         );
+        let t = self.motion.scene;
+        if t >= 1. {
+            self.previous_scene = None;
+        } else if let Some(old) = &self.previous_scene {
+            let paint = PixmapPaint {
+                opacity: 1. - t * t * (3. - 2. * t),
+                ..Default::default()
+            };
+            self.pix
+                .draw_pixmap(x, y, old.as_ref(), &paint, Transform::identity(), None);
+        }
+        if self.missing {
+            self.center(652, 124, crate::scenes::message(id), 14, 1, WHITE);
+        }
+        // Sight marks share the reticle's exact physical center.
+        for (x, y, w, h) in [
+            (651i32, 80i32, 2, 9),
+            (651, 343, 2, 9),
+            (256, 215, 9, 2),
+            (1039, 215, 9, 2),
+        ] {
+            let t = self.motion.focus;
+            let travel = (48. * (1. - t).powi(3)).round() as i32;
+            let (x, y) = if w > h {
+                (x + (652 - x).signum() * travel, y)
+            } else {
+                (x, y + (216 - y).signum() * travel)
+            };
+            self.translucent(x - 1, y - 1, w + 2, h + 2, 1, 0, 66);
+            self.translucent(x, y, w, h, 1, WHITE, 180);
+        }
     }
     pub fn reticle(&mut self, p: &Pixmap, x: i32, y: i32, scale: f32) {
         let a = scale;
@@ -501,34 +637,39 @@ impl Canvas {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "Regenerate the application icon after changing the logo"]
-    fn export_icon() {
-        let mut chunks = vec![];
-        for size in [16u32, 24, 32, 48, 64, 128, 256] {
-            let mut canvas = Canvas::new(1.);
-            canvas.s = size as f32 / 38.;
-            canvas.pix = Pixmap::new(size, size).unwrap();
-            canvas.logo(0, 0);
-            chunks.push((size, canvas.pix.encode_png().unwrap()));
-        }
-        let mut ico = vec![0, 0, 1, 0, chunks.len() as u8, 0];
-        let mut offset = 6 + chunks.len() * 16;
-        for (size, chunk) in &chunks {
-            ico.extend([*size as u8, *size as u8, 0, 0, 1, 0, 32, 0]);
-            ico.extend((chunk.len() as u32).to_le_bytes());
-            ico.extend((offset as u32).to_le_bytes());
-            offset += chunk.len();
-        }
-        for (_, v) in chunks {
-            ico.extend(v)
-        }
-        std::fs::write("assets/pinpoint.ico", ico).unwrap()
-    }
-    #[test]
     fn color_roundtrip() {
         for c in [0x00ff88, 0x35384d, 0xeeeeee, 0x856afe, 0xffbb33] {
             let [h, s, v] = rgb(c);
             assert_eq!(hsv(h, s, v), c)
         }
+    }
+
+    #[test]
+    fn game_scenes_are_valid() {
+        assert!(decode(b"invalid", false).is_none());
+        if std::env::var_os("PINPOINT_SCENES").is_none() {
+            return;
+        }
+        for id in 4..=6 {
+            let full = screenshot(id, false).expect("Invalid embedded game screenshot");
+            assert!(full.width() >= 1280 && full.height() >= 720);
+            let tile = screenshot(id, true).unwrap();
+            assert!(tile.width() < full.width());
+        }
+    }
+
+    #[test]
+    fn clear_surface_keeps_the_title_bar_draggable() {
+        let mut canvas = Canvas::new(1.);
+        canvas.clear();
+        assert!(
+            canvas
+                .pix
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [0, 0, 0, 1])
+        );
     }
 }

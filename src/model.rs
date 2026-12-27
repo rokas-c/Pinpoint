@@ -41,9 +41,6 @@ pub struct Target {
     pub id: String,
     pub name: String,
 }
-fn default_tint() -> i32 {
-    56
-}
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
     pub presets: Vec<Preset>,
@@ -54,10 +51,6 @@ pub struct Config {
     // A new field gives upgrades the Grid default without remapping old scene IDs.
     #[serde(rename = "preview", default)]
     pub scene: usize,
-    #[serde(default = "default_tint")]
-    pub tint: i32,
-    #[serde(default)]
-    pub frost: bool,
     #[serde(default)]
     pub target: Option<Target>,
     pub zoom: i32,
@@ -167,8 +160,6 @@ impl Default for Config {
             screen: 0,
             offset: [0, 0],
             scene: 0,
-            tint: default_tint(),
-            frost: false,
             target: None,
             zoom: 2,
         }
@@ -181,7 +172,7 @@ impl Config {
     pub fn edit(&mut self) -> &mut Design {
         &mut self.presets[self.selected].design
     }
-    fn path() -> PathBuf {
+    pub(crate) fn path() -> PathBuf {
         #[cfg(windows)]
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
         #[cfg(target_os = "macos")]
@@ -199,8 +190,7 @@ impl Config {
         }
         settings.selected = settings.selected.min(settings.presets.len() - 1);
         settings.zoom = settings.zoom.clamp(1, 4);
-        settings.scene = settings.scene.min(3);
-        settings.tint = settings.tint.clamp(22, 100);
+        settings.scene = settings.scene.min(crate::draw::SCENES.len() - 1);
         settings.offset = settings.offset.map(|n| n.clamp(-500, 500));
         for p in &mut settings.presets {
             p.name = p.name.chars().take(18).collect();

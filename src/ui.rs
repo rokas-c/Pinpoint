@@ -19,7 +19,8 @@ pub enum Action {
     Settings,
     Scope,
     #[cfg(windows)]
-    Frost,
+    Startup,
+    ExitApp,
     Global,
     Pick(usize),
     Page(i32),
@@ -101,6 +102,10 @@ pub struct Ui {
     pub input: Action,
     pub tab: usize,
     pub failed: bool,
+    #[cfg(windows)]
+    pub startup: bool,
+    #[cfg(windows)]
+    pub startup_error: bool,
     buffer: String,
     fresh: bool,
     hsv: [f32; 3],
@@ -129,6 +134,10 @@ impl Ui {
             input: None,
             tab: 0,
             failed: false,
+            #[cfg(windows)]
+            startup: false,
+            #[cfg(windows)]
+            startup_error: false,
             buffer: String::new(),
             fresh: false,
             hsv: [0.; 3],
@@ -182,7 +191,7 @@ impl Ui {
         }
     }
     fn drop_index(&self, y: i32) -> usize {
-        ((y - 148 + 26) / 53).clamp(0, self.cfg.presets.len() as i32 - 1) as usize
+        ((y - 132 + 22) / 44).clamp(0, self.cfg.presets.len() as i32 - 1) as usize
     }
     pub fn release(&mut self, commit: bool) {
         self.drag = Option::None;
@@ -266,7 +275,6 @@ impl Ui {
     fn range(&self, k: usize) -> (i32, i32) {
         match k {
             8 => (0, 100),
-            11 => (22, 100),
             9 | 10 => (-500, 500),
             _ => LIMITS[k],
         }
@@ -275,7 +283,6 @@ impl Ui {
         let d = &self.cfg.current().design;
         match k {
             8 => d.layers[self.tab].alpha,
-            11 => self.cfg.tint,
             9 | 10 => self.cfg.offset[k - 9],
             _ => d.v[k],
         }
@@ -285,7 +292,6 @@ impl Ui {
         let value = n.clamp(lo, hi);
         match k {
             8 => self.cfg.edit().layers[self.tab].alpha = value,
-            11 => self.cfg.tint = value,
             9 | 10 => self.cfg.offset[k - 9] = value,
             _ => self.cfg.edit().v[k] = value,
         }
@@ -430,8 +436,6 @@ impl Ui {
             Redo => self.history_step(1),
             Reset => self.panel = Panel::Revert,
             Settings => self.panel = Panel::DisplayOptions,
-            #[cfg(windows)]
-            Frost => self.cfg.frost ^= true,
             Scope => {
                 self.page = 0;
                 self.panel = Panel::Apps
@@ -483,6 +487,7 @@ impl Ui {
             }
             Scene => self.panel = Panel::Menu,
             Background(i) => {
+                crate::scenes::request(i);
                 self.cfg.scene = i;
                 self.dismiss()
             }
@@ -539,10 +544,7 @@ impl Ui {
             true
         } else {
             let a = self.at(x, y).action;
-            let lit = matches!(
-                a,
-                Scope | Zoom(_) | Scene | Tab(_) | Select(_) | Toggle | Layer | Shape(_) | Settings
-            );
+            let lit = matches!(a, Zoom(_) | Scene);
             let changed = self.hover != a
                 || (lit && ((x - self.pointer.0).abs() + (y - self.pointer.1).abs() >= 5));
             if changed {
@@ -554,21 +556,40 @@ impl Ui {
     }
     fn toggle(&mut self, g: &mut Canvas, x: i32, y: i32, on: bool, a: Action) {
         let hover = self.hit(x - 4, y - 16, 50, 32, a);
+        let t = match a {
+            Toggle => g.motion.overlay.value,
+            Layer => g.motion.layer.value,
+            #[cfg(windows)]
+            Startup => g.motion.startup.value,
+            _ => on as u8 as f32,
+        };
         g.rect(
             x,
             y - 12,
             42,
             24,
             12,
-            if on {
-                if hover { 0x399cff } else { 0x1482ff }
-            } else if hover {
-                0x656877
-            } else {
-                0x505260
-            },
+            if hover { 0x737375 } else { 0x59595c },
         );
-        g.dot(x + if on { 30 } else { 12 }, y, 10, WHITE)
+        g.translucent(
+            x,
+            y - 12,
+            42,
+            24,
+            12,
+            if hover { 0x399cff } else { 0x1482ff },
+            (t * 255.) as u8,
+        );
+        let stretch = (12. * t * (1. - t)).round() as i32;
+        let center = x + 12 + (18. * t).round() as i32;
+        g.rect(
+            center - 10 - stretch,
+            y - 10,
+            20 + 2 * stretch,
+            20,
+            10,
+            WHITE,
+        )
     }
     fn slider(&mut self, g: &mut Canvas, x: i32, y: i32, w: i32, label: &str, k: usize) {
         let v = self.get(k);
@@ -578,38 +599,45 @@ impl Ui {
         let pos = start + ((end - start) * (v - lo) + (hi - lo) / 2) / (hi - lo);
         let active = self.hit(start, y - 15, end - start, 30, Slide(k));
         g.text(x, y, label, 15, 0, INK);
-        g.rect(start, y - 2, end - start, 4, 2, 0x50535f);
-        g.rect(start, y - 2, pos - start, 4, 2, BLUE);
-        g.translucent(pos - 11, y - 9, 22, 22, 11, 0, 19);
-        g.glass(
-            [pos - 11, y - 11, 22, 22],
-            11,
-            if active { 0x98d4ff } else { 0xdde8ff },
-            0.84,
-        );
+        g.translucent(start, y - 2, end - start, 4, 2, WHITE, 58);
+        if pos > start {
+            g.rect(
+                start,
+                y - 2,
+                pos - start,
+                4,
+                2,
+                if active { BLUE } else { 0xd6d7da },
+            );
+        }
+        if active || self.drag.is_some_and(|h| h.action == Slide(k)) {
+            g.translucent(pos - 13, y - 13, 26, 26, 13, WHITE, 38);
+        }
+        g.dot(pos, y, 9, WHITE);
         let x = x + w - 56;
         let hover = self.hit(x, y - 15, 56, 30, Value(k));
         let edit = self.input == Value(k);
-        g.rect(
+        g.translucent(
             x,
-            y - 15,
+            y - 14,
             56,
-            30,
-            8,
+            28,
+            7,
+            0x101012,
             if edit {
-                0x141724
+                208
             } else if hover {
-                0x3d4353
+                162
             } else {
-                0x343742
+                90
             },
         );
         if edit {
-            g.border(x, y - 15, 56, 30, 8, BLUE)
+            g.border(x, y - 14, 56, 28, 7, BLUE)
         }
         let unit = match k {
             3 => "°",
-            8 | 11 => "%",
+            8 => "%",
             _ => " px",
         };
         let t = if edit {
@@ -627,34 +655,33 @@ impl Ui {
         );
     }
     fn sidebar(&mut self, g: &mut Canvas) {
-        g.translucent(0, 0, 224, H, 22, 0x293142, 48);
-        g.rect(223, 0, 1, H, 0, 0x353b4b);
-        g.logo(23, 21);
-        g.text(72, 40, "Pinpoint", 23, 2, INK);
-        g.text(24, 99, "Presets", 16, 1, MUTED);
+        g.translucent(0, 0, 224, H, 0, 0x0c0c0e, 48);
+        g.translucent(223, 0, 1, H, 0, WHITE, 28);
+        g.logo(16, 21);
+        g.text(60, 40, "Pinpoint", 20, 1, INK);
+        g.text(24, 92, "Presets", 14, 1, MUTED);
         if self.cfg.presets.len() < MAX {
-            if self.hit(171, 84, 32, 30, Add) {
-                g.rect(171, 84, 32, 30, 8, 0x354156)
+            if self.hit(172, 76, 32, 32, Add) {
+                g.translucent(172, 76, 32, 32, 8, WHITE, 26)
             }
-            g.icon(187, 99, "plus", BLUE);
+            g.icon(188, 92, "plus", INK);
         } else {
-            g.text(159, 99, "9 / 9", 13, 1, MUTED)
+            g.text(164, 92, "9 / 9", 13, 1, MUTED)
         }
+        let dragging = self
+            .reorder
+            .filter(|(_, start, end)| (start - end).abs() >= 4);
+        let selected_y = 132 + g.motion.row.offset(44);
+        g.translucent(12, selected_y - 20, 200, 40, 10, WHITE, 36);
+        g.rect(12, selected_y - 8, 3, 16, 2, BLUE);
         for i in 0..self.cfg.presets.len() {
-            let y = 148 + i as i32 * 53;
+            let y = 132 + i as i32 * 44;
             let chosen = i == self.cfg.selected;
-            let dragging = self
-                .reorder
-                .filter(|(_, start, end)| (start - end).abs() >= 4);
-            let hover = self.hit(12, y - 24, 199, 48, Select(i));
-            if chosen {
-                g.glass([12, y - 24, 199, 48], 16, 0x177ee1, 0.52)
-            } else if hover {
-                g.translucent(12, y - 24, 199, 48, 16, WHITE, 19)
+            let hover = self.hit(12, y - 20, 200, 40, Select(i)) || self.hover == Remove(i);
+            if hover && !chosen {
+                g.translucent(12, y - 20, 200, 40, 10, WHITE, 18);
             }
             let p = &self.cfg.presets[i];
-            g.rect(22, y - 17, 34, 34, 9, 0x11151e);
-            g.border(22, y - 17, 34, 34, 9, 0x393e4a);
             if self.thumbs.len() <= i {
                 self.thumbs.push((p.design.clone(), p.design.raster()))
             }
@@ -662,113 +689,93 @@ impl Ui {
                 self.thumbs[i] = (p.design.clone(), p.design.raster())
             }
             let pix = &self.thumbs[i].1;
-            g.reticle(pix, 39, y, g.s * (28. / pix.width() as f32).min(1.5));
+            g.reticle(pix, 36, y, g.s * (22. / pix.width() as f32).min(1.5));
+            let tools = hover && dragging.is_none() && self.cfg.presets.len() > 1;
             let mut t = p.name.clone();
-            let max_name = if self.cfg.presets.len() > 1 { 78 } else { 105 };
-            if g.width(&t, 15, 1) > max_name {
-                while g.width(&t, 15, 1) > max_name - 15 {
+            let limit = if tools { 88 } else { 122 };
+            if g.width(&t, 15, chosen as usize) > limit {
+                while g.width(&t, 15, chosen as usize) > limit - 15 {
                     t.pop();
                 }
                 t.push('…')
             }
-            g.text(68, y, &t, 15, 1, if chosen { WHITE } else { INK });
-            if dragging.is_none() && self.cfg.presets.len() > 1 {
-                let hot = self.hit(146, y - 17, 30, 34, Remove(i));
-                if hot {
-                    g.dot(161, y, 14, 0x632837)
-                }
-                g.icon(
-                    161,
-                    y,
-                    "trash",
-                    if hot {
-                        0xff8090
-                    } else if hover || chosen {
-                        0xc4d8f2
-                    } else {
-                        0x77809a
-                    },
-                );
+            g.text(60, y, &t, 15, chosen as usize, INK);
+            if tools {
+                let hot = self.hit(148, y - 16, 28, 32, Remove(i));
+                g.icon(162, y, "trash", if hot { 0xff807b } else { MUTED });
             }
-            {
-                for dx in [-2, 2] {
-                    for dy in [-5, 0, 5] {
-                        g.dot(
-                            188 + dx,
-                            y + dy,
-                            1,
-                            if chosen { 0xbadaff } else { 0x838b9d },
-                        )
-                    }
+            for dx in [-2, 2] {
+                for dy in [-4, 0, 4] {
+                    g.translucent(
+                        187 + dx,
+                        y + dy - 1,
+                        2,
+                        2,
+                        1,
+                        WHITE,
+                        if hover { 200 } else { 92 },
+                    );
                 }
             }
             if dragging.is_some_and(|(from, _, _)| from == i) {
-                g.translucent(12, y - 24, 199, 48, 16, 0x11151e, 174)
+                g.translucent(12, y - 20, 200, 40, 10, 0x151515, 145)
             }
         }
-        if let Some((from, start, y)) = self
-            .reorder
-            .filter(|(_, start, end)| (start - end).abs() >= 4)
-        {
+        if let Some((from, start, y)) = dragging {
             let to = self.drop_index(y);
-            let line = 148 + to as i32 * 53 + if to > from { 26 } else { -27 };
-            g.rect(15, line - 1, 194, 3, 1, BLUE);
-            g.dot(15, line, 4, BLUE);
-            let yy = (148 + from as i32 * 53 + y - start).clamp(125, 578);
-            g.translucent(16, yy - 21, 199, 51, 17, 0, 130);
-            g.glass([15, yy - 24, 199, 48], 16, 0x234f81, 0.93);
+            let line = 132 + to as i32 * 44 + if to > from { 22 } else { -22 };
+            g.rect(16, line - 1, 192, 2, 1, BLUE);
+            g.dot(16, line, 3, BLUE);
+            let yy = (132 + from as i32 * 44 + y - start).clamp(112, 548);
+            g.glass([16, yy - 20, 200, 40], 10, 0x343436, 0.96);
             let pix = &self.thumbs[from].1;
-            g.reticle(pix, 42, yy, g.s * (28. / pix.width() as f32).min(1.5));
+            g.reticle(pix, 40, yy, g.s * (24. / pix.width() as f32).min(1.5));
             let mut name = self.cfg.presets[from].name.clone();
             while g.width(&name, 15, 1) > 128 {
                 name.pop();
             }
-            g.text(68, yy, &name, 15, 1, WHITE);
+            g.text(64, yy, &name, 15, 1, WHITE);
         }
-        g.rect(22, 608, 179, 1, 0, 0x373d49);
-        g.text(23, 635, "Toggle overlay", 13, 1, MUTED);
-        g.text(
-            23,
-            657,
-            &self.shortcuts[0]
-                .map(shortcut_label)
-                .unwrap_or_else(|| "Shortcut unavailable".into()),
-            14,
-            1,
-            INK,
-        );
-        if self.hit(12, 678, 199, 42, Settings) {
-            g.rect(12, 678, 199, 42, 10, 0x353c4e)
+        g.translucent(24, 596, 176, 1, 0, WHITE, 32);
+        g.text(24, 620, "Toggle overlay", 13, 1, MUTED);
+        if let Some(key) = self.shortcuts[0] {
+            let mut x = 24;
+            for k in shortcut_label(key).split('+') {
+                let w = g.width(k.trim(), 13, 1) + 20;
+                g.translucent(x, 636, w, 24, 6, WHITE, 24);
+                g.center(x + w / 2, 648, k.trim(), 13, 1, INK);
+                x += w + 4;
+            }
+        } else {
+            g.text(24, 648, "Shortcut unavailable", 14, 0, MUTED)
         }
-        g.icon(34, 699, "tune", MUTED);
-        g.text(54, 699, "Settings", 15, 1, INK);
-        g.icon(188, 699, "next", MUTED)
+        if self.hit(12, 676, 200, 40, Settings) {
+            g.translucent(12, 676, 200, 40, 10, WHITE, 22)
+        }
+        g.icon(36, 696, "tune", MUTED);
+        g.text(60, 696, "Settings", 15, 1, INK);
+        g.icon(188, 696, "next", MUTED);
     }
     fn header(&mut self, g: &mut Canvas) {
         let mut name = self.cfg.current().name.clone();
-        if g.width(&name, 28, 2) > 206 {
-            while g.width(&name, 28, 2) > 177 {
+        if g.width(&name, 24, 1) > 206 {
+            while g.width(&name, 24, 1) > 177 {
                 name.pop();
             }
             name.push('…')
         }
-        let end = 256 + g.width(&name, 28, 2);
+        let end = 256 + g.width(&name, 24, 1);
         if self.hit(253, 16, end - 210, 48, Rename) {
-            g.dot(end + 23, 41, 15, 0x333847)
+            g.dot(end + 23, 41, 15, 0x444447)
         }
-        g.text(256, 40, &name, 28, 2, INK);
+        g.text(256, 40, &name, 24, 1, INK);
         g.icon(end + 23, 41, "edit", MUTED);
         if self.cfg.presets.len() > 1 {
             let hot = self.hit(end + 42, 24, 32, 32, Trash);
             g.icon(end + 58, 40, "trash", if hot { 0xe73949 } else { MUTED })
         }
-        let hot = self.hit(546, 21, 229, 38, Scope);
-        g.glass(
-            [546, 21, 229, 38],
-            19,
-            if hot { 0x405976 } else { 0x212e47 },
-            0.60,
-        );
+        let hot = self.hit(544, 22, 232, 36, Scope);
+        g.translucent(544, 22, 232, 36, 10, WHITE, if hot { 44 } else { 24 });
         let mut target = if let Some(t) = &self.cfg.target {
             t.name.clone()
         } else {
@@ -788,7 +795,7 @@ impl Ui {
             } else {
                 "screen"
             },
-            0x9bd5ff,
+            MUTED,
         );
         g.text(589, 40, &target, 15, 1, INK);
         g.icon(754, 40, "down", MUTED);
@@ -804,7 +811,7 @@ impl Ui {
                     42,
                     40,
                     9,
-                    if a == Quit { 0xf14850 } else { 0x333847 },
+                    if a == Quit { 0xf14850 } else { 0x444447 },
                 )
             }
             g.icon(x, 40, ic, if hot && a == Quit { WHITE } else { INK })
@@ -812,14 +819,15 @@ impl Ui {
         g.preview(self.cfg.scene);
         let pix = &self.thumbs[self.cfg.selected].1;
         let z = self.cfg.zoom;
-        let scale = (z as f32).min(244. * g.s / pix.height() as f32);
+        let max_scale = 244. * g.s / pix.height() as f32;
+        let scale = g.motion.zoom.value.min(max_scale);
         g.reticle(pix, 652, 216, scale);
-        let hot = self.hit(272, 302, 128, 34, Scene);
+        let hot = self.hit(272, 304, 128, 32, Scene);
         g.glass(
-            [272, 302, 128, 34],
-            17,
-            0x263855,
-            if hot { 0.32 } else { 0.46 },
+            [272, 304, 128, 32],
+            9,
+            0x18181a,
+            if hot { 0.88 } else { 0.70 },
         );
         g.icon(
             292,
@@ -833,7 +841,7 @@ impl Ui {
         );
         g.text(310, 319, SCENES[self.cfg.scene], 14, 1, WHITE);
         g.icon(382, 320, "down", WHITE);
-        g.glass([906, 302, 126, 34], 17, 0x251e44, 0.42);
+        g.glass([908, 304, 124, 32], 9, 0x18181a, 0.70);
         for (x, step, icon) in [(925, -1, "minus"), (1013, 1, "plus")] {
             if self.hit(x - 16, 304, 32, 30, Zoom(step)) {
                 g.translucent(x - 15, 305, 30, 28, 8, WHITE, 38)
@@ -849,7 +857,7 @@ impl Ui {
                 },
             )
         }
-        let t = if scale == z as f32 {
+        let t = if z as f32 <= max_scale {
             format!("{z}×")
         } else {
             "Fit".into()
@@ -857,31 +865,28 @@ impl Ui {
         g.center(969, 319, &t, 14, 1, WHITE);
     }
     pub fn draw(&mut self, g: &mut Canvas) {
+        self.draw_at(g, std::time::Instant::now())
+    }
+    fn draw_at(&mut self, g: &mut Canvas, now: std::time::Instant) {
         self.hits.clear();
-        g.set_tint(self.cfg.tint);
+        g.motion.advance(self, now);
         g.clear();
         g.pointer = self.pointer;
         self.hit(0, 0, W, 78, Move);
         self.sidebar(g);
         self.header(g);
-        g.glass([256, 373, 508, 41], 21, 0x151927, 0.65);
+        g.translucent(256, 376, 496, 36, 10, 0x101012, 72);
+        g.translucent(260 + g.motion.tab.offset(122), 379, 122, 30, 7, WHITE, 44);
         let names = ["Lines", "Dot", "Ring", "Outline"];
         for i in 0..4 {
-            let x = 259 + i as i32 * 125;
-            let hot = self.hit(x, 376, 125, 35, Tab(i));
-            if self.tab == i {
-                g.glass([x, 376, 125, 35], 18, 0x667ca7, 0.54)
-            } else if hot {
-                g.rect(x, 376, 125, 35, 18, 0x343949)
+            let x = 260 + i as i32 * 122;
+            let hot = self.hit(x, 376, 122, 36, Tab(i));
+            if self.tab != i && hot {
+                g.translucent(x, 379, 122, 30, 7, WHITE, 18)
             }
             let c = if i == self.tab { INK } else { MUTED };
-            let t = x + 63 - (g.width(names[i], 15, 1) + 26) / 2;
-            g.icon(
-                t + 8,
-                394,
-                ["cross", "dot", "ring", "outline"][i],
-                if i == self.tab { BLUE } else { c },
-            );
+            let t = x + 61 - (g.width(names[i], 15, 1) + 26) / 2;
+            g.icon(t + 8, 394, ["cross", "dot", "ring", "outline"][i], c);
             g.text(t + 25, 394, names[i], 15, 1, c)
         }
         for (x, a, ic, enabled) in [
@@ -889,19 +894,21 @@ impl Ui {
             (899, Redo, "redo", self.cursor + 1 < self.history.len()),
         ] {
             if enabled && self.hit(x - 20, 375, 40, 37, a) {
-                g.glass([x - 20, 375, 40, 37], 18, 0x3c465e, 0.6)
+                g.translucent(x - 20, 376, 40, 36, 8, WHITE, 24)
             }
             g.icon(x, 394, ic, if enabled { INK } else { 0x646a7d })
         }
         if self.hit(947, 375, 101, 37, Reset) {
-            g.rect(947, 375, 101, 37, 9, 0x343744)
+            g.rect(947, 375, 101, 37, 9, 0x38383b)
         }
         g.icon(975, 394, "reset", MUTED);
         g.text(992, 394, "Reset", 15, 1, MUTED);
+        g.translucent(256, 432, 792, 268, 16, 0x101012, 54);
+        g.translucent(652, 452, 1, 228, 0, WHITE, 30);
         let tab = self.tab;
         let layer = self.cfg.current().design.layers[tab];
         g.text(
-            279,
+            280,
             462,
             ["Crosshair lines", "Center dot", "Outer ring", "Outline"][tab],
             17,
@@ -909,7 +916,7 @@ impl Ui {
             INK,
         );
         self.toggle(g, 579, 462, layer.on, Layer);
-        g.rect(279, 489, 342, 1, 0, EDGE);
+        g.translucent(280, 488, 340, 1, 0, WHITE, 28);
         let params: &[(usize, &str)] = match tab {
             0 => &[(0, "Length"), (1, "Thickness"), (2, "Gap"), (3, "Rotation")],
             1 => &[(4, "Diameter")],
@@ -917,7 +924,7 @@ impl Ui {
             _ => &[(7, "Thickness")],
         };
         for (idx, &(k, label)) in params.iter().enumerate() {
-            self.slider(g, 279, 522 + idx as i32 * 48, 342, label, k)
+            self.slider(g, 280, 522 + idx as i32 * 48, 340, label, k)
         }
         if tab != 0 {
             let y = if tab == 2 { 645 } else { 602 };
@@ -926,15 +933,15 @@ impl Ui {
                 2 => ("Outer ring", "Frame the center with a separate shape."),
                 _ => ("Edge contrast", "Outline all visible layers in one color."),
             };
-            g.rect(279, y - 32, 342, 65, 11, 0x303342);
+            g.rect(280, y - 32, 340, 65, 11, 0x303032);
             g.text(293, y - 11, title, 14, 1, MUTED);
             g.text(293, y + 11, sub, 14, 0, MUTED)
         }
-        g.text(683, 462, "Color", 17, 1, INK);
+        g.text(684, 462, "Color", 17, 1, INK);
         if self.hit(913, 447, 112, 30, Picker) {
-            g.rect(913, 447, 112, 30, 8, 0x3d4353)
+            g.rect(913, 447, 112, 30, 8, 0x47474a)
         } else {
-            g.rect(913, 447, 112, 30, 8, 0x343744)
+            g.rect(913, 447, 112, 30, 8, 0x38383a)
         }
         g.rect(923, 454, 16, 16, 5, layer.rgb);
         g.border(923, 454, 16, 16, 5, 0x70727d);
@@ -942,6 +949,11 @@ impl Ui {
         for (i, c) in PALETTE.iter().copied().enumerate() {
             let x = 699 + i as i32 * 44;
             let hot = self.hit(x - 19, 486, 38, 38, Swatch(i));
+            if layer.rgb == c && g.motion.color < 1. {
+                let t = g.motion.color;
+                let r = 17 + (t * 11.) as i32;
+                g.translucent(x - r, 505 - r, 2 * r, 2 * r, r, c, ((1. - t) * 115.) as u8);
+            }
             g.dot(x, 505, 14, c);
             if i == 1 {
                 g.circle(x, 505, 14, 1.3, 0x606572)
@@ -954,11 +966,11 @@ impl Ui {
             g.circle(1007, 505, 17, 2., BLUE)
         }
         g.spectrum(1007, 505, 13);
-        self.slider(g, 683, 551, 342, "Opacity", 8);
-        g.rect(683, 582, 342, 1, 0, EDGE);
+        self.slider(g, 684, 551, 340, "Opacity", 8);
+        g.translucent(684, 582, 340, 1, 0, WHITE, 28);
         if tab < 3 {
             g.text(
-                683,
+                684,
                 616,
                 if tab == 0 { "Line ends" } else { "Shape" },
                 15,
@@ -971,18 +983,22 @@ impl Ui {
                 &["Circle", "Square", "Diamond"]
             };
             let width = 246 / shapes.len() as i32;
-            g.rect(779, 598, 246, 36, 18, 0x17191f);
+            g.translucent(779, 598, 246, 36, 9, 0x101012, 96);
+            g.translucent(
+                782 + g.motion.shape.offset(width),
+                601,
+                width - 6,
+                30,
+                7,
+                WHITE,
+                48,
+            );
             for (i, label) in shapes.iter().enumerate() {
                 let x = 779 + width * i as i32;
                 let hot = self.hit(x, 598, width, 36, Shape(i));
                 let on = i == layer.shape;
-                if on || hot {
-                    g.glass(
-                        [x + 3, 601, width - 6, 30],
-                        15,
-                        if on { 0x535869 } else { 0x303443 },
-                        0.7,
-                    )
+                if !on && hot {
+                    g.translucent(x + 3, 601, width - 6, 30, 7, WHITE, 18)
                 }
                 g.center(
                     x + width / 2,
@@ -994,7 +1010,7 @@ impl Ui {
                 )
             }
             if tab == 0 {
-                g.text(683, 666, "Arms", 15, 0, INK);
+                g.text(684, 666, "Arms", 15, 0, INK);
                 for (i, (a, b, mask)) in [(-1, 0, 8), (0, -1, 1), (0, 1, 4), (1, 0, 2)]
                     .into_iter()
                     .enumerate()
@@ -1002,16 +1018,19 @@ impl Ui {
                     let x = 806 + 64 * i as i32;
                     let hot = self.hit(x - 27, 650, 54, 32, Arm(mask));
                     let on = self.cfg.current().design.arms & mask != 0;
-                    g.glass(
-                        [x - 27, 650, 54, 32],
-                        15,
-                        if on { 0x21568c } else { 0x333541 },
-                        0.62,
+                    g.translucent(
+                        x - 27,
+                        650,
+                        54,
+                        32,
+                        8,
+                        if on { WHITE } else { 0 },
+                        if on { 34 } else { 76 },
                     );
                     if hot {
                         g.border(x - 27, 650, 54, 32, 8, BLUE)
                     }
-                    let c = if on { BLUE } else { 0xaab0bc };
+                    let c = if on { INK } else { 0x818184 };
                     g.line(
                         &[(x - a * 6, 666 - b * 6), (x + a * 6, 666 + b * 6)],
                         1.8,
@@ -1029,9 +1048,9 @@ impl Ui {
                 }
             }
         } else {
-            g.text(683, 617, "For busy backgrounds", 15, 1, INK);
+            g.text(684, 617, "For busy backgrounds", 15, 1, INK);
             g.text(
-                683,
+                684,
                 646,
                 "Try a dark outline around a bright reticle.",
                 14,
@@ -1054,7 +1073,37 @@ impl Ui {
                 MUTED,
             )
         }
-        self.modal(g);
+        // A separate sheet lets the menu follow the same easing in both
+        // directions. Discard its buffer as soon as the closing frame settles.
+        let opacity = g.motion.panel.value;
+        if self.panel != Panel::Main {
+            let mut layer = g
+                .sheet
+                .take()
+                .unwrap_or_else(|| Pixmap::new(g.pix.width(), g.pix.height()).unwrap());
+            layer.fill(tiny_skia::Color::TRANSPARENT);
+            std::mem::swap(&mut g.pix, &mut layer);
+            self.modal(g);
+            std::mem::swap(&mut g.pix, &mut layer);
+            g.sheet = Some(layer);
+        } else if opacity == 0. {
+            g.sheet = Option::None;
+        }
+        if let Some(sheet) = &g.sheet {
+            let offset = ((1. - opacity) * 10. * g.s).round() as i32;
+            let paint = tiny_skia::PixmapPaint {
+                opacity,
+                ..Default::default()
+            };
+            g.pix.draw_pixmap(
+                0,
+                offset,
+                sheet.as_ref(),
+                &paint,
+                tiny_skia::Transform::identity(),
+                Option::None,
+            );
+        }
         g.round_window();
     }
 
@@ -1071,7 +1120,7 @@ impl Ui {
     ) {
         let hover = self.hit(x, y, w, 38, a);
         let c = if !primary {
-            if hover { 0x434857 } else { 0x353946 }
+            if hover { 0x48484a } else { 0x404042 }
         } else if self.panel == Panel::Delete {
             if hover { 0xdb2635 } else { 0xed3b48 }
         } else if hover {
@@ -1081,7 +1130,7 @@ impl Ui {
         };
         g.glass(
             [x, y, w, 38],
-            19,
+            10,
             if c == BLUE { 0x1174ec } else { c },
             0.91,
         );
@@ -1100,22 +1149,32 @@ impl Ui {
         }
         self.hits.clear();
         self.hit(0, 0, W, H, Close);
+        self.hit(958, 20, 42, 40, Minimize);
+        self.hit(1011, 20, 42, 40, Quit);
         if self.panel == Panel::Menu {
-            g.glass([272, 121, 156, 175], 20, 0x10131e, 0.84);
-            for (i, t) in SCENES.iter().enumerate() {
-                let y = 145 + i as i32 * 42;
-                if self.hit(277, y - 19, 146, 38, Background(i)) {
-                    g.translucent(277, y - 19, 146, 38, 10, WHITE, 38)
+            g.glass([272, 52, 188, 244], 16, 0x1e1e20, 0.96);
+            for (row, i) in SCENE_ORDER.into_iter().enumerate() {
+                let y = 72 + row as i32 * 34;
+                if self.hit(276, y - 16, 180, 32, Background(i)) {
+                    g.translucent(276, y - 16, 180, 32, 8, WHITE, 28);
                 }
-                g.text(290, y, t, 15, 1, WHITE);
+                g.scene_tile(i, 286, y);
+                g.text(
+                    338,
+                    y,
+                    SCENES[i],
+                    15,
+                    if self.cfg.scene == i { 1 } else { 0 },
+                    WHITE,
+                );
                 if self.cfg.scene == i {
-                    g.icon(403, y, "check", WHITE)
+                    g.icon(438, y, "check", BLUE);
                 }
             }
             return;
         }
         let (title, h, button) = match self.panel {
-            Panel::DisplayOptions => ("Settings", 546, "Done"),
+            Panel::DisplayOptions => ("Settings", 536, "Done"),
             Panel::Apps => ("Show crosshair", 554, "Close"),
             Panel::Name => ("Rename preset", 216, "Save"),
             Panel::Color => ("Custom color", 422, "Apply"),
@@ -1130,7 +1189,7 @@ impl Ui {
             W,
             H,
             0,
-            0x05060d,
+            0x060607,
             if self.panel == Panel::DisplayOptions {
                 56
             } else {
@@ -1139,21 +1198,21 @@ impl Ui {
         );
         self.hit(306, y, 468, h, Block);
         g.translucent(302, y + 2, 476, h + 6, 25, 0, 19);
-        g.glass([306, y, 468, h], 32, 0x191d29, 0.93);
-        g.text(334, y + 39, title, 23, 2, INK);
+        g.glass([306, y, 468, h], 20, 0x202022, 0.94);
+        g.text(334, y + 39, title, 21, 1, INK);
         match self.panel {
             Panel::Apps => {
                 let global = self.cfg.target.is_none();
                 let hover = self.hit(332, y + 71, 416, 58, Global);
                 g.glass(
                     [332, y + 71, 416, 58],
-                    19,
+                    10,
                     if global {
-                        0x195d9e
+                        0x34506b
                     } else if hover {
-                        0x414b63
+                        0x454547
                     } else {
-                        0x2d3243
+                        0x39393b
                     },
                     0.79,
                 );
@@ -1270,12 +1329,32 @@ impl Ui {
             Panel::DisplayOptions => {
                 #[cfg(windows)]
                 {
-                    g.text(611, y + 40, "Frost blur", 15, 1, MUTED);
-                    self.toggle(g, 704, y + 40, self.cfg.frost, Frost);
+                    g.text(334, y + 252, "Launch at Windows sign-in", 15, 0, INK);
+                    self.toggle(g, 704, y + 252, self.startup, Startup);
+                    if self.startup_error {
+                        g.text(
+                            334,
+                            y + 276,
+                            "Couldn’t change startup. Check the app path and permissions",
+                            13,
+                            0,
+                            0xff9a91,
+                        );
+                    }
                 }
+                #[cfg(target_os = "macos")]
+                g.text(
+                    334,
+                    y + 252,
+                    "Use the menu bar icon to reopen Pinpoint",
+                    15,
+                    0,
+                    INK,
+                );
+                self.button(g, 494, y + h - 61, 132, "Quit Pinpoint", ExitApp, false);
                 let m = self.screens[self.cfg.screen];
-                g.text(334, y + 96, "Global", 15, 1, INK);
-                g.rect(427, y + 76, 319, 40, 9, 0x171a24);
+                g.text(334, y + 96, "Monitor", 15, 1, INK);
+                g.rect(427, y + 76, 319, 40, 9, 0x18181a);
                 g.center(
                     587,
                     y + 96,
@@ -1301,14 +1380,13 @@ impl Ui {
                 }
                 self.slider(g, 334, y + 155, 412, "Offset X", 9);
                 self.slider(g, 334, y + 203, 412, "Offset Y", 10);
-                self.slider(g, 334, y + 253, 412, "Glass tint", 11);
-                g.rect(334, y + 294, 412, 1, 0, EDGE);
-                g.text(334, y + 323, "Global shortcuts", 17, 1, INK);
+                g.rect(334, y + 292, 412, 1, 0, EDGE);
+                g.text(334, y + 320, "Global shortcuts", 17, 1, INK);
                 for (i, name) in ["Toggle overlay", "Next preset", "Show or minimize editor"]
                     .iter()
                     .enumerate()
                 {
-                    let yy = y + 358 + i as i32 * 33;
+                    let yy = y + 352 + i as i32 * 32;
                     g.text(334, yy, name, 15, 0, INK);
                     let t = if let Some(key) = self.shortcuts[i] {
                         shortcut_label(key)
@@ -1319,8 +1397,12 @@ impl Ui {
                 }
                 g.text(
                     334,
-                    y + 459,
-                    "Minimize to play. Closing Pinpoint stops the overlay.",
+                    y + 448,
+                    if cfg!(windows) {
+                        "Closing hides Pinpoint in the system tray"
+                    } else {
+                        "Closing the editor keeps the overlay running"
+                    },
                     14,
                     0,
                     MUTED,
@@ -1328,7 +1410,7 @@ impl Ui {
                 self.button(g, 334, y + h - 61, 145, "Center overlay", Center, false);
             }
             Panel::Name => {
-                g.rect(334, y + 78, 412, 47, 10, 0x151a24);
+                g.rect(334, y + 78, 412, 47, 10, 0x18181a);
                 g.border(334, y + 78, 412, 47, 10, BLUE);
                 g.text(
                     348,
@@ -1386,7 +1468,7 @@ impl Ui {
                 g.border(x, y + 317, 32, 28, 8, EDGE);
                 g.text(378, y + 331, "Hex color", 15, 1, INK);
                 self.hit(593, y + 312, 153, 38, Hex);
-                g.rect(593, y + 312, 153, 38, 9, 0x171a24);
+                g.rect(593, y + 312, 153, 38, 9, 0x18181a);
                 let edit = self.input == Hex;
                 if edit {
                     g.border(
@@ -1422,7 +1504,7 @@ impl Ui {
                     334,
                     y + 115,
                     if self.panel == Panel::Delete {
-                        "You can undo this until you close Pinpoint."
+                        "You can undo this until you quit Pinpoint"
                     } else {
                         "Restore the design saved when this preset was created."
                     },
@@ -1444,6 +1526,68 @@ mod tests {
     use super::*;
     fn ui() -> Ui {
         Ui::new(Config::default(), vec![Screen::default()])
+    }
+    // Use a simulated clock so tests do not sleep or depend on refresh rate.
+    // Set PINPOINT_FRAMES to an existing folder to export the README demo.
+    #[test]
+    fn editor_motion_finishes_and_releases_the_sheet() {
+        use std::time::{Duration, Instant};
+        let out = std::env::var_os("PINPOINT_FRAMES").map(std::path::PathBuf::from);
+        let mut u = ui();
+        u.shortcuts = [Some('X'), Some('N'), Some('E')];
+        u.screens[0].w = 2560;
+        u.screens[0].h = 1440;
+        let mut g = Canvas::new(1.);
+        g.motion.enabled = true;
+        let start = Instant::now();
+        for i in 0..165 {
+            let action = match i {
+                17 => Tab(1),
+                26 => Layer,
+                39 => Select(2),
+                54 => Tab(2),
+                65 => Zoom(1),
+                75 => Swatch(3),
+                88 => Select(3),
+                103 => Settings,
+                124 => Close,
+                133 => Select(0),
+                143 => Tab(0),
+                144 => Zoom(-1),
+                _ => None,
+            };
+            if action != None {
+                u.click(action);
+            }
+            if out.is_none() && action == None && !matches!(i, 0 | 19 | 105 | 130 | 164) {
+                continue;
+            }
+            let before = u.cfg.clone();
+            u.draw_at(&mut g, start + Duration::from_millis(i * 40));
+            assert!(u.cfg == before);
+            match i {
+                19 => assert!(g.motion.tab.value > 0. && g.motion.tab.value < 1.),
+                105 => assert!(
+                    g.motion.panel.value > 0. && g.motion.panel.value < 1. && g.sheet.is_some()
+                ),
+                130 => assert!(g.sheet.is_none()),
+                164 => assert!(!g.motion.active),
+                _ => {}
+            }
+            if let Some(dir) = &out {
+                let mut frame = Pixmap::new(g.pix.width(), g.pix.height()).unwrap();
+                frame.fill(color(0x28292c));
+                frame.draw_pixmap(
+                    0,
+                    0,
+                    g.pix.as_ref(),
+                    &Default::default(),
+                    tiny_skia::Transform::identity(),
+                    Option::None,
+                );
+                frame.save_png(dir.join(format!("{i:03}.png"))).unwrap();
+            }
+        }
     }
     #[test]
     fn editor_views() {
@@ -1471,6 +1615,11 @@ mod tests {
         for (name, action) in [
             ("Pinpoint", None),
             ("settings", Settings),
+            ("scenes", Scene),
+            ("cs2", Background(4)),
+            ("rust", Background(5)),
+            ("tarkov", Background(6)),
+            ("grid", Background(0)),
             ("apps", Scope),
             ("picker", Picker),
             ("ring", Tab(2)),
@@ -1480,6 +1629,12 @@ mod tests {
             u.escape();
             u.click(action);
             u.draw(&mut g);
+            if let Background(i @ 4..=6) = action {
+                assert_eq!(u.cfg.scene, i);
+                if crate::scenes::path(i).is_file() {
+                    assert_eq!(g.pix.pixel(432, 124).unwrap().alpha(), 255);
+                }
+            }
             assert!(
                 g.pix.pixels().iter().all(|p| p.red() <= p.alpha()
                     && p.green() <= p.alpha()
@@ -1506,8 +1661,8 @@ mod tests {
             rect: [0; 4],
             action: Select(0),
         };
-        u.press(hit, 187, 148);
-        u.motion(187, 307);
+        u.press(hit, 187, 132);
+        u.motion(187, 264);
         u.release(true);
         assert_eq!(u.cfg.selected, 3);
         assert_eq!(u.cfg.current().name, "Classic");
@@ -1522,9 +1677,9 @@ mod tests {
                 ..hit
             },
             187,
-            360,
+            308,
         );
-        u.motion(187, 148);
+        u.motion(187, 132);
         u.release(true);
         assert_eq!(u.cfg.selected, 4);
         assert_eq!(u.cfg.presets[0].name, "Tactical");
@@ -1594,9 +1749,11 @@ mod tests {
         let mut u = ui();
         let mut g = Canvas::new(1.);
         u.draw(&mut g);
-        assert_eq!(u.at(188, 201).action, Select(1));
-        assert_eq!(u.at(161, 201).action, Remove(1));
-        u.press(u.at(161, 201), 161, 201);
+        assert_eq!(u.at(188, 176).action, Select(1));
+        u.motion(161, 176);
+        u.draw(&mut g);
+        assert_eq!(u.at(161, 176).action, Remove(1));
+        u.press(u.at(161, 176), 161, 176);
         assert_eq!(u.panel, Panel::Delete);
         u.draw(&mut g);
         assert_eq!(u.at(690, 607).action, Close);
@@ -1611,14 +1768,18 @@ mod tests {
     fn legacy_defaults_and_targets() {
         let mut old = serde_json::to_value(Config::default()).unwrap();
         let data = old.as_object_mut().unwrap();
-        for key in ["target", "preview", "tint"] {
+        for key in ["target", "preview"] {
             data.remove(key);
         }
         data.insert("scene".to_string(), serde_json::json!(0));
+        data.insert("tint".to_string(), serde_json::json!(100));
+        data.insert("frost".to_string(), serde_json::json!(false));
         let cfg: Config = serde_json::from_value(old).unwrap();
         assert_eq!(SCENES[cfg.scene], "Grid");
         assert!(cfg.target.is_none());
-        assert_eq!(cfg.tint, 56);
+        assert!(cfg == Config::default());
+        let new_profile = serde_json::to_value(&cfg).unwrap();
+        assert!(new_profile.get("tint").is_none() && new_profile.get("frost").is_none());
         let mut u = ui();
         let target = Target {
             id: "app-test".into(),

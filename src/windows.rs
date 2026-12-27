@@ -18,12 +18,22 @@ use windows_sys::{
             DataExchange::*,
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Memory::*,
+            Registry::*,
             Threading::{
                 CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
                 QueryFullProcessImageNameW,
             },
         },
-        UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Accessibility::*,
+            HiDpi::*,
+            Input::KeyboardAndMouse::*,
+            Shell::{
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+                Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::*,
+        },
     },
     w,
 };
@@ -34,7 +44,152 @@ const REOPEN: u32 = WM_APP + 11;
 const CLASS: *const u16 = w!("Pinpoint.Editor.1");
 const SPRITE: *const u16 = w!("Pinpoint.Overlay.1");
 
+const SCENE_READY: u32 = WM_APP + 16;
+pub fn scene_ready() {
+    unsafe {
+        let hwnd = FindWindowW(CLASS, null());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, SCENE_READY, 0, 0);
+        }
+    }
+}
+const TRAY: u32 = WM_APP + 14;
+const EXIT: u32 = WM_APP + 15;
+#[cfg(not(test))]
+const RUN_KEY: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+#[cfg(test)]
+const RUN_KEY: *const u16 = w!("Software\\Pinpoint-Local-Login-Test-67EC284F");
+const RUN_NAME: *const u16 = w!("Pinpoint Crosshair");
+
+// Only the user's explicit Settings action writes a login item. Read the
+// actual command on every visit so moving the portable exe is detectable.
+fn login_command() -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut cmd = vec![b'"' as u16];
+    cmd.extend(std::env::current_exe()?.as_os_str().encode_wide());
+    cmd.extend("\" --tray\0".encode_utf16());
+    if cmd.len() > 260 {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(cmd)
+}
+unsafe fn launches_at_login() -> bool {
+    let Ok(cmd) = login_command() else {
+        return false;
+    };
+    let mut buf = [0u16; 260];
+    let mut len = size_of_val(&buf) as u32;
+    RegGetValueW(
+        HKEY_CURRENT_USER,
+        RUN_KEY,
+        RUN_NAME,
+        RRF_RT_REG_SZ,
+        null_mut(),
+        buf.as_mut_ptr().cast(),
+        &mut len,
+    ) == ERROR_SUCCESS
+        && buf.get(..len as usize / 2) == Some(cmd.as_slice())
+}
+unsafe fn set_login(enable: bool) -> bool {
+    if !enable {
+        return matches!(
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME),
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND
+        );
+    }
+    let Ok(cmd) = login_command() else {
+        return false;
+    };
+    RegSetKeyValueW(
+        HKEY_CURRENT_USER,
+        RUN_KEY,
+        RUN_NAME,
+        REG_SZ,
+        cmd.as_ptr().cast(),
+        (cmd.len() * 2) as u32,
+    ) == ERROR_SUCCESS
+}
+
+unsafe fn notify(hwnd: HWND, op: u32, enabled: bool) -> bool {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uCallbackMessage: TRAY,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        ..zeroed()
+    };
+    data.hIcon = LoadIconW(
+        GetModuleHandleW(null()),
+        std::ptr::without_provenance::<u16>(1),
+    );
+    if data.hIcon.is_null() {
+        data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION)
+    }
+    let tip = if enabled {
+        "Pinpoint · Overlay on"
+    } else {
+        "Pinpoint · Overlay off"
+    };
+    for (out, ch) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *out = ch;
+    }
+    Shell_NotifyIconW(op, &data) != 0
+}
+
+unsafe fn tray_menu(hwnd: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let enabled = HOST.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .is_some_and(|slot| slot.as_ref().is_some_and(|h| h.ui.cfg.enabled))
+    });
+    AppendMenuW(menu, MF_STRING, 1, w!("Open Pinpoint"));
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        2,
+        if enabled {
+            w!("Hide crosshair")
+        } else {
+            w!("Show crosshair")
+        },
+    );
+    AppendMenuW(menu, MF_STRING, 3, w!("Next preset"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(menu, MF_STRING, 4, w!("Quit Pinpoint"));
+    let mut pt: POINT = zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(hwnd);
+    let command = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
+    DestroyMenu(menu);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    let (msg, w) = match command {
+        1 => (REOPEN, 0),
+        2 => (WM_HOTKEY, 1),
+        3 => (WM_HOTKEY, 2),
+        4 => (EXIT, 0),
+        _ => return,
+    };
+    PostMessageW(hwnd, msg, w, 0);
+}
+
 struct Host {
+    taskbar_created: u32,
+    in_tray: bool,
+    hidden: bool,
+    tray_enabled: bool,
     ui: Ui,
     editor: HWND,
     overlay: HWND,
@@ -46,6 +201,8 @@ struct Host {
     hooks: Vec<HWINEVENTHOOK>,
     focused: HWND,
     pending: Cell<bool>,
+    animate: bool,
+    ticking: bool,
 }
 thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
 
@@ -147,9 +304,19 @@ unsafe extern "system" fn on_window(
     });
 }
 
-// Use acrylic when available. Per-pixel transparency is independent of
-// the optional compositor effect and works without this entry point.
-unsafe fn frost(hwnd: HWND, on: bool) {
+unsafe fn motion_enabled() -> bool {
+    let mut enabled: BOOL = 1;
+    SystemParametersInfoW(
+        SPI_GETCLIENTAREAANIMATION,
+        0,
+        (&mut enabled as *mut BOOL).cast(),
+        0,
+    );
+    enabled != 0
+}
+// Apply acrylic on every editor surface. The OS may suppress it in a
+// remote session or in high contrast mode.
+unsafe fn enable_frost(hwnd: HWND) -> bool {
     #[repr(C)]
     struct Accent {
         state: u32,
@@ -170,9 +337,9 @@ unsafe fn frost(hwnd: HWND, on: bool) {
     ) {
         let apply: Apply = std::mem::transmute(proc);
         let mut accent = Accent {
-            state: if on { 4 } else { 0 },
+            state: 4,
             flags: 0,
-            color: 0x120f0908,
+            color: 0x120c0c0c,
             animation: 0,
         };
         let mut attr = Attribute {
@@ -180,8 +347,9 @@ unsafe fn frost(hwnd: HWND, on: bool) {
             data: &mut accent,
             len: size_of::<Accent>(),
         };
-        apply(hwnd, &mut attr);
+        return apply(hwnd, &mut attr) != 0;
     }
+    false
 }
 unsafe fn screens() -> Vec<Screen> {
     unsafe extern "system" fn collect(_: HMONITOR, _: HDC, rect: *mut RECT, ctx: LPARAM) -> BOOL {
@@ -378,10 +546,21 @@ impl Host {
         self.ui.checkpoint();
         self.sync();
         self.dirty = self.ui.cfg != self.saved;
-        if self.dirty {
-            SetTimer(self.editor, 1, 350, None);
+        if self.tray_enabled != self.ui.cfg.enabled && self.in_tray {
+            self.tray_enabled = self.ui.cfg.enabled;
+            notify(self.editor, NIM_MODIFY, self.tray_enabled);
+        }
+        if self.dirty && self.ui.cfg.selected != self.saved.selected {
+            self.save();
+        } else if self.dirty {
+            SetTimer(self.editor, 1, 300, None);
         }
         self.redraw()
+    }
+    unsafe fn flush(&mut self) {
+        self.ui.finish_number();
+        self.dirty = self.ui.cfg != self.saved;
+        self.save();
     }
     unsafe fn save(&mut self) {
         KillTimer(self.editor, 1);
@@ -404,20 +583,35 @@ impl Host {
             self.pending.set(false)
         }
     }
+    unsafe fn animation_timer(&mut self, active: bool) {
+        if active == self.ticking {
+            return;
+        }
+        if active {
+            self.ticking = SetTimer(self.editor, 4, 16, None) != 0;
+        } else {
+            KillTimer(self.editor, 4);
+            self.ticking = false;
+        }
+    }
     unsafe fn render(&mut self) {
-        if IsIconic(self.editor) != 0 {
+        if self.hidden || IsIconic(self.editor) != 0 {
             return;
         }
         let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
+        g.motion.enabled = self.animate;
         self.ui.draw(g);
+        let active = g.motion.active;
         if !upload(self.editor, 0, 0, &mut g.pix, true) {
             // Recover if the system lost the layered surface after a display change.
             let flags = GetWindowLongW(self.editor, GWL_EXSTYLE);
             SetWindowLongW(self.editor, GWL_EXSTYLE, flags & !(WS_EX_LAYERED as i32));
             SetWindowLongW(self.editor, GWL_EXSTYLE, flags | WS_EX_LAYERED as i32);
+            enable_frost(self.editor);
             bgra(&mut g.pix);
             upload(self.editor, 0, 0, &mut g.pix, true);
         }
+        self.animation_timer(active);
     }
     fn coords(&self, l: LPARAM) -> (i32, i32) {
         let px = |v: isize| (v as i16 as f32 / self.scale).round() as i32;
@@ -478,6 +672,39 @@ impl Host {
     unsafe fn event(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let hwnd = self.editor;
         match msg {
+            m if m != 0 && m == self.taskbar_created => {
+                self.in_tray = notify(hwnd, NIM_ADD, self.ui.cfg.enabled);
+                if !self.in_tray {
+                    SetTimer(hwnd, 3, 2000, None);
+                }
+            }
+            SCENE_READY => {
+                if let Some(g) = self.canvas.as_mut() {
+                    g.reload_scenes();
+                    self.redraw();
+                }
+            }
+            WM_TIMER if w == 3 => {
+                self.in_tray = notify(hwnd, NIM_ADD, self.ui.cfg.enabled);
+                if self.in_tray {
+                    KillTimer(hwnd, 3);
+                }
+            }
+            WM_CLOSE => {
+                self.flush();
+                if !self.in_tray {
+                    self.in_tray = notify(hwnd, NIM_ADD, self.ui.cfg.enabled);
+                }
+                if self.in_tray {
+                    self.hidden = true;
+                    self.animation_timer(false);
+                    self.canvas = None;
+                    ShowWindow(hwnd, SW_HIDE);
+                } else {
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                }
+                self.sync();
+            }
             WM_PAINT => {
                 ValidateRect(self.editor, null());
             }
@@ -485,17 +712,26 @@ impl Host {
                 self.pending.set(false);
                 self.render()
             }
+            WM_TIMER if w == 4 && self.ticking => self.redraw(),
             WM_TIMER if w == 1 => self.save(),
             WM_TIMER if w == 2 => self.sync(),
             FOCUS => self.sync(),
             SYNC => {
-                if IsIconic(hwnd) != 0 {
+                self.hidden = IsWindowVisible(hwnd) == 0;
+                if self.hidden || IsIconic(hwnd) != 0 {
+                    self.animation_timer(false);
                     self.canvas = None;
-                    self.save()
+                    self.flush()
                 } else if self.canvas.is_none() {
+                    enable_frost(hwnd);
                     self.redraw()
                 }
                 self.sync()
+            }
+            WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED | WM_SETTINGCHANGE => {
+                self.animate = motion_enabled();
+                enable_frost(hwnd);
+                self.redraw()
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
                 self.ui.screens = screens();
@@ -548,6 +784,16 @@ impl Host {
                             GetMessagePos() as isize,
                         );
                     }
+                    Action::ExitApp => {
+                        PostMessageW(hwnd, EXIT, 0, 0);
+                    }
+                    Action::Startup => {
+                        let desired = !self.ui.startup;
+                        let ok = set_login(desired);
+                        self.ui.startup = launches_at_login();
+                        self.ui.startup_error = !ok || self.ui.startup != desired;
+                        self.redraw();
+                    }
                     Action::Quit => {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
@@ -560,10 +806,11 @@ impl Host {
                         if matches!(hit.action, Action::Scope | Action::Refresh) {
                             self.ui.set_apps(running_apps());
                         }
-                        self.ui.press(hit, x, y);
-                        if hit.action == Action::Frost {
-                            frost(hwnd, self.ui.cfg.frost)
+                        if hit.action == Action::Settings {
+                            self.ui.startup = launches_at_login();
+                            self.ui.startup_error = false;
                         }
+                        self.ui.press(hit, x, y);
                         if self.ui.drag.is_some() {
                             SetCapture(hwnd);
                         }
@@ -650,13 +897,12 @@ impl Host {
                 }
             }
             WM_QUERYENDSESSION => {
-                self.save();
+                self.flush();
                 return Some(1);
             }
             WM_DESTROY => {
-                self.ui.finish_number();
-                self.dirty = self.saved != self.ui.cfg;
-                self.save();
+                self.flush();
+                notify(hwnd, NIM_DELETE, false);
                 self.stop_tracking();
                 NOTIFY.with(|h| h.set(null_mut()));
                 DestroyWindow(self.overlay);
@@ -672,6 +918,20 @@ impl Host {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        EXIT => {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        TRAY => {
+            match l as u32 {
+                WM_LBUTTONUP => {
+                    PostMessageW(hwnd, REOPEN, 0, 0);
+                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
+                _ => {}
+            }
+            return 0;
+        }
         WM_ERASEBKGND => return 1,
         WM_ACTIVATE | WM_MOVE | WM_SIZE | WM_ACTIVATEAPP => {
             PostMessageW(hwnd, SYNC, 0, 0);
@@ -681,6 +941,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 ShowWindow(hwnd, SW_MINIMIZE);
             } else {
                 ShowWindow(hwnd, SW_RESTORE);
+                PostMessageW(hwnd, SYNC, 0, 0);
                 SetForegroundWindow(hwnd);
             }
             return 0;
@@ -700,7 +961,7 @@ pub fn run() {
         let _instance = CreateMutexW(null(), 0, w!("Local\\Pinpoint.Crosshair.1"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let hwnd = FindWindowW(CLASS, null());
-            if !hwnd.is_null() {
+            if !hwnd.is_null() && !std::env::args_os().any(|a| a == "--tray") {
                 PostMessageW(hwnd, REOPEN, 0, 0);
             }
             return;
@@ -765,9 +1026,7 @@ pub fn run() {
 
         NOTIFY.with(|v| v.set(editor));
         let mut ui = Ui::new(Config::load(), screens());
-        if ui.cfg.frost {
-            frost(editor, true);
-        }
+        enable_frost(editor);
         for (i, choices) in ["XHV", "NPL", "EJK"].iter().enumerate() {
             ui.shortcuts[i] = choices.chars().find(|&key| {
                 RegisterHotKey(
@@ -778,8 +1037,17 @@ pub fn run() {
                 ) != 0
             });
         }
+        let in_tray = notify(editor, NIM_ADD, ui.cfg.enabled);
+        let hidden = in_tray && std::env::args_os().any(|a| a == "--tray");
+        if !in_tray {
+            SetTimer(editor, 3, 2000, None);
+        }
         HOST.with(|c| {
             *c.borrow_mut() = Some(Host {
+                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                tray_enabled: ui.cfg.enabled,
+                in_tray,
+                hidden,
                 saved: ui.cfg.clone(),
                 ui,
                 editor,
@@ -790,21 +1058,91 @@ pub fn run() {
                 last: None,
                 focused: null_mut(),
                 pending: Cell::new(false),
+                animate: motion_enabled(),
+                ticking: false,
                 hooks: vec![],
             })
         });
         HOST.with(|c| {
             let mut borrow = c.borrow_mut();
             let host = borrow.as_mut().unwrap();
-            host.render();
+            host.sync();
+            if !hidden {
+                host.render();
+            }
         });
-        ShowWindow(editor, SW_SHOW);
-        SetForegroundWindow(editor);
-        UpdateWindow(editor);
+        if !hidden {
+            ShowWindow(editor, SW_SHOW);
+            SetForegroundWindow(editor);
+            UpdateWindow(editor);
+        }
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+#[test]
+#[ignore = "Requires a Windows desktop with acrylic support"]
+fn windows_accepts_frost_on_layered_editor() {
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            w!("STATIC"),
+            w!("Pinpoint frost test"),
+            WS_POPUP,
+            0,
+            0,
+            1080,
+            732,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        let initial = enable_frost(hwnd);
+        let mut canvas = Canvas::new(1.);
+        canvas.clear();
+        let painted = upload(hwnd, 0, 0, &mut canvas.pix, true);
+        let reapplied = enable_frost(hwnd);
+        DestroyWindow(hwnd);
+        assert!(initial && painted && reapplied);
+    }
+}
+
+// Exercise the same registry calls in a volatile, non-startup key. The real
+// Windows Run path is excluded from the test executable at compile time.
+#[test]
+fn login_registration_round_trip() {
+    unsafe {
+        let mut key = null_mut();
+        let mut disposition = 0;
+        assert_eq!(
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                0,
+                null(),
+                REG_OPTION_VOLATILE,
+                KEY_READ | KEY_WRITE,
+                null(),
+                &mut key,
+                &mut disposition
+            ),
+            ERROR_SUCCESS
+        );
+        RegCloseKey(key);
+        assert_eq!(disposition, REG_CREATED_NEW_KEY);
+        let before = launches_at_login();
+        let set = set_login(true);
+        let after = launches_at_login();
+        let deleted = set_login(false);
+        let cleared = !launches_at_login();
+        assert_eq!(RegDeleteKeyW(HKEY_CURRENT_USER, RUN_KEY), ERROR_SUCCESS);
+        assert!(!before && set && after && deleted && cleared);
+        let command = String::from_utf16(&login_command().unwrap()).unwrap();
+        assert!(command.starts_with('"') && command.ends_with("\" --tray\0"));
     }
 }

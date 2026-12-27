@@ -36,8 +36,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
+      - name: Locate the Windows SDK icon compiler
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$rc) { throw 'Windows SDK resource compiler missing' }
+          $rc.DirectoryName | Out-File -Append -FilePath $env:GITHUB_PATH
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Verify executable metadata
+        run: |
+          if ((Get-Item target/release/pinpoint.exe).VersionInfo.ProductName -ne 'Pinpoint') { throw 'Missing app resources' }
       - uses: actions/upload-artifact@v7
         with:
           name: Windows
