@@ -7,6 +7,9 @@ using System;
 using System.Runtime.InteropServices;
 public class FixtureWindows {
     [StructLayout(LayoutKind.Sequential)] public struct Box { public int L,T,R,B; }
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h,IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int sx,int sy,uint op);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -59,7 +62,7 @@ function Invoke-Click([int]$x,[int]$y) {
     $p = [int]([int][math]::Round($x*$scale) -bor ([int][math]::Round($y*$scale) -shl 16))
     [void][FixtureWindows]::SendMessageW($hw,513,1,$p)
     [void][FixtureWindows]::SendMessageW($hw,514,0,$p)
-    Wait-Editor 200
+    Wait-Editor 450
 }
 function Test-Center([int]$x,[int]$y) {
     Wait-Editor 450
@@ -75,7 +78,14 @@ function Get-TintSample {
     $bitmap = [Drawing.Bitmap]::new(1,1)
     $g = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        $g.CopyFromScreen([int]($b.L+433*$scale),[int]($b.T+50*$scale),0,0,$bitmap.Size)
+        $src = [FixtureWindows]::GetDC(0)
+        $dst = $g.GetHdc()
+        try {
+            if (![FixtureWindows]::BitBlt($dst,0,0,1,1,$src,[int]($b.L+433*$scale),[int]($b.T+50*$scale),0x40CC0020)) {throw 'Sampling failed'}
+        } finally {
+            $g.ReleaseHdc($dst)
+            [void][FixtureWindows]::ReleaseDC(0,$src)
+        }
         return $bitmap.GetPixel(0,0)
     } finally { $g.Dispose(); $bitmap.Dispose() }
 }
@@ -115,10 +125,11 @@ try {
     [void][FixtureWindows]::SetForegroundWindow($hw)
     Wait-Editor 450
     if ([FixtureWindows]::IsWindowVisible($overlay)) { throw 'Reticle remained visible after switching' }
+    Write-Output "Restored: $([FixtureWindows]::IsWindowVisible($hw)), focused: $([FixtureWindows]::GetForegroundWindow() -eq $hw)"
     Invoke-Click 600 40
     Invoke-Click 357 189
     Test-Center ([math]::Floor($display.Width/2)) ([math]::Floor($display.Height/2))
-    if ($blue.B -le $red.B -or $red.R -le $blue.R) { throw 'No background transmission' }
+    if ($blue.B -ge 200 -or $red.R -ge 202 -or $blue.B -le $red.B -or $red.R -le $blue.R) { throw 'No background transmission' }
 } finally {
     Stop-Editor
     $fixture.Close()

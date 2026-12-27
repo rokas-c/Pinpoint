@@ -28,6 +28,7 @@ use windows_sys::{
     w,
 };
 
+const RENDER: u32 = WM_APP + 13;
 const SYNC: u32 = WM_APP + 10;
 const REOPEN: u32 = WM_APP + 11;
 const CLASS: *const u16 = w!("Pinpoint.Editor.1");
@@ -44,6 +45,7 @@ struct Host {
     last: Option<(model::Design, i32, i32)>,
     hooks: Vec<HWINEVENTHOOK>,
     focused: HWND,
+    pending: Cell<bool>,
 }
 thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
 
@@ -395,18 +397,27 @@ impl Host {
             self.dirty = failed;
         }
     }
+    // A layered window has no GDI backing store. Upload the first frame
+    // before showing it, then repaint on demand even if WM_PAINT is suppressed.
     unsafe fn redraw(&self) {
-        InvalidateRect(self.editor, null(), 0);
+        if !self.pending.replace(true) && PostMessageW(self.editor, RENDER, 0, 0) == 0 {
+            self.pending.set(false)
+        }
     }
-    unsafe fn paint(&mut self) {
-        let mut ps: PAINTSTRUCT = zeroed();
-        BeginPaint(self.editor, &mut ps);
-        if IsIconic(self.editor) == 0 {
-            let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
-            self.ui.draw(g);
+    unsafe fn render(&mut self) {
+        if IsIconic(self.editor) != 0 {
+            return;
+        }
+        let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
+        self.ui.draw(g);
+        if !upload(self.editor, 0, 0, &mut g.pix, true) {
+            // Recover if the system lost the layered surface after a display change.
+            let flags = GetWindowLongW(self.editor, GWL_EXSTYLE);
+            SetWindowLongW(self.editor, GWL_EXSTYLE, flags & !(WS_EX_LAYERED as i32));
+            SetWindowLongW(self.editor, GWL_EXSTYLE, flags | WS_EX_LAYERED as i32);
+            bgra(&mut g.pix);
             upload(self.editor, 0, 0, &mut g.pix, true);
         }
-        EndPaint(self.editor, &ps);
     }
     fn coords(&self, l: LPARAM) -> (i32, i32) {
         let px = |v: isize| (v as i16 as f32 / self.scale).round() as i32;
@@ -467,7 +478,13 @@ impl Host {
     unsafe fn event(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let hwnd = self.editor;
         match msg {
-            WM_PAINT => self.paint(),
+            WM_PAINT => {
+                ValidateRect(self.editor, null());
+            }
+            RENDER => {
+                self.pending.set(false);
+                self.render()
+            }
             WM_TIMER if w == 1 => self.save(),
             WM_TIMER if w == 2 => self.sync(),
             FOCUS => self.sync(),
@@ -475,6 +492,8 @@ impl Host {
                 if IsIconic(hwnd) != 0 {
                     self.canvas = None;
                     self.save()
+                } else if self.canvas.is_none() {
+                    self.redraw()
                 }
                 self.sync()
             }
@@ -770,13 +789,14 @@ pub fn run() {
                 dirty: false,
                 last: None,
                 focused: null_mut(),
+                pending: Cell::new(false),
                 hooks: vec![],
             })
         });
         HOST.with(|c| {
             let mut borrow = c.borrow_mut();
             let host = borrow.as_mut().unwrap();
-            host.redraw();
+            host.render();
         });
         ShowWindow(editor, SW_SHOW);
         SetForegroundWindow(editor);
