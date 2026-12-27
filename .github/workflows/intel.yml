@@ -1,0 +1,21 @@
+name: Verify universal app on Intel
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac-intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+      - run: rustup default stable
+      - run: cargo test --locked
+      - run: bash macos/build.sh
+      - run: dist/Pinpoint.app/Contents/MacOS/Pinpoint --smoke-test
+        timeout-minutes: 2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macOS
+          path: dist/Pinpoint-macOS-universal.zip
+          if-no-files-found: error
