@@ -213,6 +213,12 @@ static void setupKeys(void){
     }
 }
 
+// Resolve the glass class at runtime, including when built with an older SDK.
+@protocol PinpointGlass <NSObject>
+@property CGFloat cornerRadius;
+@property(strong) NSView *contentView;
+@end
+
 @interface Delegate:NSObject<NSApplicationDelegate,NSWindowDelegate>
 @end
 @implementation Delegate
@@ -230,12 +236,12 @@ static void setupKeys(void){
     view.layer.cornerRadius=16;view.layer.masksToBounds=YES;
     editor.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     NSView *surface=nil;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if(@available(macOS 26.0,*)){
-        NSGlassEffectView *glass=[[NSGlassEffectView alloc]initWithFrame:rect];
+    Class nativeGlass=NSClassFromString(@"NSGlassEffectView");
+    if (nativeGlass && [nativeGlass instancesRespondToSelector:@selector(setContentView:)] &&
+                       [nativeGlass instancesRespondToSelector:@selector(setCornerRadius:)]) {
+        NSView<PinpointGlass> *glass=[[nativeGlass alloc]initWithFrame:rect];
         glass.cornerRadius=22;glass.contentView=view;surface=glass;
     }
-#endif
     if(!surface){
         NSVisualEffectView *effect=[[NSVisualEffectView alloc]initWithFrame:rect];
         effect.blendingMode=NSVisualEffectBlendingModeBehindWindow;
@@ -271,7 +277,7 @@ static void setupKeys(void){
         updateOverlay();if(overlay.visible)exit(27);
         [view refresh];pp_event(0,600,40,0);[view refresh];pp_event(0,360,189,0);
         updateOverlay();if(!overlay.visible)exit(28);
-        NSLog(@"Pinpoint macOS smoke test passed");
+        NSLog(@"Pinpoint macOS smoke test passed on %@",NSStringFromClass(surface.class));
         exit(0);
     }
     [editor makeKeyAndOrderFront:nil];[editor makeFirstResponder:view];[NSApp activateIgnoringOtherApps:YES];updateOverlay();
