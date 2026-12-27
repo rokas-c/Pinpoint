@@ -1,10 +1,20 @@
 name: Build and test
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: Mac architecture for the universal app smoke test
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
 permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.mac_runner || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -20,6 +30,7 @@ jobs:
           path: dist/Pinpoint-macOS-universal.zip
           if-no-files-found: error
   windows:
+    if: inputs.mac_runner != 'macos-26'
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
