@@ -204,6 +204,15 @@ impl Canvas {
         }
         let mut p = paint(c);
         p.set_color_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, a);
+        if r == 0 {
+            self.pix.fill_rect(
+                Rect::from_xywh(x as f32, y as f32, w as f32, h as f32).unwrap(),
+                &p,
+                self.transform(),
+                None,
+            );
+            return;
+        }
         let path = rounded(x as f32, y as f32, w as f32, h as f32, r as f32);
         self.pix
             .fill_path(&path, &p, FillRule::Winding, self.transform(), None)
@@ -552,14 +561,18 @@ impl Canvas {
             self.previous_scene = self.scene.take().map(|(_, image)| image);
             self.scene = Some((id, bg));
         }
-        self.pix.draw_pixmap(
-            x,
-            y,
-            self.scene.as_ref().unwrap().1.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
+        // The preview sits over an empty rectangle. Copy the cached rows
+        // at native resolution instead of filtering the same texture each tick.
+        let image = &self.scene.as_ref().unwrap().1;
+        let stride = self.pix.width() as usize * 4;
+        let width = image.width() as usize * 4;
+        let dest = &mut self.pix.data_mut()[y as usize * stride + x as usize * 4..];
+        for (row, data) in dest
+            .chunks_mut(stride)
+            .zip(image.data().chunks_exact(width))
+        {
+            row[..width].copy_from_slice(data);
+        }
         let t = self.motion.scene;
         if t >= 1. {
             self.previous_scene = None;

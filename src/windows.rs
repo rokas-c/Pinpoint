@@ -20,8 +20,9 @@ use windows_sys::{
             Memory::*,
             Registry::*,
             Threading::{
-                CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-                QueryFullProcessImageNameW,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateMutexW,
+                CreateWaitableTimerExW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW, SetWaitableTimer, TIMER_ALL_ACCESS,
             },
         },
         UI::{
@@ -202,6 +203,9 @@ struct Host {
     focused: HWND,
     pending: Cell<bool>,
     animate: bool,
+    surface: Option<Surface>,
+    clock: HANDLE,
+    period: std::time::Duration,
     ticking: bool,
 }
 thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
@@ -414,61 +418,105 @@ fn bitmap(w: i32, h: i32) -> BITMAPINFO {
     hd.biCompression = BI_RGB;
     info
 }
-fn bgra(p: &mut tiny_skia::Pixmap) {
-    for c in p.data_mut().as_chunks_mut::<4>().0 {
-        c.swap(0, 2)
+// The editor can present dozens of frames per transition. Keep one DIB until
+// the size changes or the window hides. GDI objects stay on the GUI thread.
+struct Surface {
+    dc: HDC,
+    bitmap: HBITMAP,
+    original: HGDIOBJ,
+    pixels: *mut u8,
+    size: SIZE,
+}
+impl Surface {
+    unsafe fn new(img: &tiny_skia::Pixmap) -> Option<Self> {
+        let size = SIZE {
+            cx: img.width() as i32,
+            cy: img.height() as i32,
+        };
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let mut dst = null_mut();
+        let dib = CreateDIBSection(
+            dc,
+            &bitmap(size.cx, size.cy),
+            DIB_RGB_COLORS,
+            &mut dst,
+            null_mut(),
+            0,
+        );
+        if dib.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let original = SelectObject(dc, dib);
+        Some(Self {
+            dc,
+            bitmap: dib,
+            original,
+            pixels: dst.cast(),
+            size,
+        })
+    }
+    unsafe fn present(&self, hwnd: HWND, position: *const POINT, img: &tiny_skia::Pixmap) -> bool {
+        assert_eq!(
+            (self.size.cx as u32, self.size.cy as u32),
+            (img.width(), img.height())
+        );
+        let target = std::slice::from_raw_parts_mut(self.pixels, img.data().len());
+        for (out, &[r, g, b, a]) in target
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(img.data().as_chunks::<4>().0)
+        {
+            *out = [b, g, r, a];
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            position,
+            &self.size,
+            self.dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        ) != 0
     }
 }
-unsafe fn upload(hwnd: HWND, x: i32, y: i32, img: &mut tiny_skia::Pixmap, editor: bool) -> bool {
-    bgra(img);
-    let size = SIZE {
-        cx: img.width() as i32,
-        cy: img.height() as i32,
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.original);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+unsafe fn upload_overlay(hwnd: HWND, x: i32, y: i32, img: &tiny_skia::Pixmap) -> bool {
+    let Some(surface) = Surface::new(img) else {
+        return false;
     };
     let pos = POINT {
-        x: x - size.cx / 2,
-        y: y - size.cy / 2,
+        x: x - surface.size.cx / 2,
+        y: y - surface.size.cy / 2,
     };
-    let dc = CreateCompatibleDC(null_mut());
-    if dc.is_null() {
-        return false;
-    }
-    let mut dst = null_mut();
-    let dib = CreateDIBSection(
-        dc,
-        &bitmap(size.cx, size.cy),
-        DIB_RGB_COLORS,
-        &mut dst,
-        null_mut(),
-        0,
-    );
-    if dib.is_null() {
-        DeleteDC(dc);
-        return false;
-    }
-    let prev = SelectObject(dc, dib);
-    std::ptr::copy_nonoverlapping(img.data().as_ptr(), dst.cast(), img.data().len());
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: 255,
-        AlphaFormat: AC_SRC_ALPHA as u8,
-    };
-    let ok = UpdateLayeredWindow(
-        hwnd,
-        null_mut(),
-        if editor { null() } else { &pos },
-        &size,
-        dc,
-        &POINT { x: 0, y: 0 },
-        0,
-        &blend,
-        ULW_ALPHA,
-    );
-    SelectObject(dc, prev);
-    DeleteObject(dib);
-    DeleteDC(dc);
-    ok != 0
+    surface.present(hwnd, &pos, img)
+}
+
+unsafe fn frame_period(hwnd: HWND) -> std::time::Duration {
+    let dc = GetDC(hwnd);
+    let hz = GetDeviceCaps(dc, VREFRESH as i32).clamp(60, 120);
+    ReleaseDC(hwnd, dc);
+    std::time::Duration::from_secs_f64(1. / hz as f64)
 }
 impl Host {
     unsafe fn sync(&mut self) {
@@ -518,7 +566,7 @@ impl Host {
         let (x, y) = (cx + cfg.offset[0], cy + cfg.offset[1]);
         let state = (cfg.current().design.clone(), x, y);
         if self.last.as_ref() != Some(&state) {
-            if !upload(self.overlay, x, y, &mut state.0.raster(), false) {
+            if !upload_overlay(self.overlay, x, y, &state.0.raster()) {
                 return;
             }
             self.last = Some(state)
@@ -583,35 +631,48 @@ impl Host {
             self.pending.set(false)
         }
     }
-    unsafe fn animation_timer(&mut self, active: bool) {
-        if active == self.ticking {
-            return;
-        }
-        if active {
-            self.ticking = SetTimer(self.editor, 4, 16, None) != 0;
-        } else {
+    unsafe fn stop_frames(&mut self) {
+        if self.ticking {
+            if !self.clock.is_null() {
+                CancelWaitableTimer(self.clock);
+            }
             KillTimer(self.editor, 4);
             self.ticking = false;
         }
     }
     unsafe fn render(&mut self) {
         if self.hidden || IsIconic(self.editor) != 0 {
+            self.stop_frames();
             return;
         }
         let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
         g.motion.enabled = self.animate;
+        let start = std::time::Instant::now();
         self.ui.draw(g);
-        let active = g.motion.active;
-        if !upload(self.editor, 0, 0, &mut g.pix, true) {
-            // Recover if the system lost the layered surface after a display change.
+        if self.surface.is_none() {
+            self.surface = Surface::new(&g.pix);
+        }
+        if let Some(surface) = &self.surface
+            && !surface.present(self.editor, null(), &g.pix)
+        {
             let flags = GetWindowLongW(self.editor, GWL_EXSTYLE);
             SetWindowLongW(self.editor, GWL_EXSTYLE, flags & !(WS_EX_LAYERED as i32));
             SetWindowLongW(self.editor, GWL_EXSTYLE, flags | WS_EX_LAYERED as i32);
             enable_frost(self.editor);
-            bgra(&mut g.pix);
-            upload(self.editor, 0, 0, &mut g.pix, true);
+            surface.present(self.editor, null(), &g.pix);
         }
-        self.animation_timer(active);
+        if !g.motion.active {
+            self.stop_frames();
+            return;
+        }
+        // One precise wakeup per frame. Subtract the time already spent
+        // rendering and avoid changing timer resolution for other programs.
+        let delay = self.period.saturating_sub(start.elapsed());
+        let due = -((delay.as_nanos() / 100).max(1) as i64);
+        if self.clock.is_null() || SetWaitableTimer(self.clock, &due, 0, None, null(), 0) == 0 {
+            SetTimer(self.editor, 4, 10, None);
+        }
+        self.ticking = true;
     }
     fn coords(&self, l: LPARAM) -> (i32, i32) {
         let px = |v: isize| (v as i16 as f32 / self.scale).round() as i32;
@@ -697,8 +758,9 @@ impl Host {
                 }
                 if self.in_tray {
                     self.hidden = true;
-                    self.animation_timer(false);
+                    self.stop_frames();
                     self.canvas = None;
+                    self.surface = None;
                     ShowWindow(hwnd, SW_HIDE);
                 } else {
                     ShowWindow(hwnd, SW_MINIMIZE);
@@ -719,8 +781,9 @@ impl Host {
             SYNC => {
                 self.hidden = IsWindowVisible(hwnd) == 0;
                 if self.hidden || IsIconic(hwnd) != 0 {
-                    self.animation_timer(false);
+                    self.stop_frames();
                     self.canvas = None;
+                    self.surface = None;
                     self.flush()
                 } else if self.canvas.is_none() {
                     enable_frost(hwnd);
@@ -750,7 +813,9 @@ impl Host {
                 };
                 let (r, s) = layout(monitor, dpi);
                 self.scale = s;
+                self.period = frame_period(hwnd);
                 self.canvas = None;
+                self.surface = None;
                 self.last = None;
                 SetWindowPos(
                     hwnd,
@@ -1042,8 +1107,17 @@ pub fn run() {
         if !in_tray {
             SetTimer(editor, 3, 2000, None);
         }
+        let clock = CreateWaitableTimerExW(
+            null(),
+            null(),
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS,
+        );
         HOST.with(|c| {
             *c.borrow_mut() = Some(Host {
+                clock,
+                period: frame_period(editor),
+                surface: None,
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 tray_enabled: ui.cfg.enabled,
                 in_tray,
@@ -1077,9 +1151,41 @@ pub fn run() {
             UpdateWindow(editor);
         }
         let mut msg: MSG = zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        loop {
+            if !clock.is_null() {
+                match MsgWaitForMultipleObjectsEx(
+                    1,
+                    &clock,
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                ) {
+                    WAIT_OBJECT_0 => {
+                        HOST.with(|c| {
+                            if let Some(h) = c.borrow().as_ref()
+                                && h.ticking
+                            {
+                                h.redraw()
+                            }
+                        });
+                    }
+                    WAIT_FAILED => break,
+                    _ => {}
+                }
+                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    continue;
+                }
+                if msg.message == WM_QUIT {
+                    break;
+                }
+            } else if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if !clock.is_null() {
+            CloseHandle(clock);
         }
     }
 }
@@ -1105,7 +1211,9 @@ fn windows_accepts_frost_on_layered_editor() {
         let initial = enable_frost(hwnd);
         let mut canvas = Canvas::new(1.);
         canvas.clear();
-        let painted = upload(hwnd, 0, 0, &mut canvas.pix, true);
+        let painted = Surface::new(&canvas.pix)
+            .unwrap()
+            .present(hwnd, null(), &canvas.pix);
         let reapplied = enable_frost(hwnd);
         DestroyWindow(hwnd);
         assert!(initial && painted && reapplied);

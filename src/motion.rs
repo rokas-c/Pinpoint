@@ -45,6 +45,7 @@ pub struct Motion {
     pub zoom: Track,
     pub overlay: Track,
     pub layer: Track,
+    #[cfg(windows)]
     pub startup: Track,
     pub shape: Track,
     pub panel: Track,

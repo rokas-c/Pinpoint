@@ -112,6 +112,28 @@ pub struct Ui {
     hits: Vec<Hit>,
     thumbs: Vec<(Design, Pixmap)>,
 }
+// Blend premultiplied RGBA in place with integer arithmetic. Both layers
+// have identical scale and stride, so there is no need for texture sampling.
+fn blend_sheet(frame: &mut Pixmap, sheet: &Pixmap, offset: usize, opacity: f32) {
+    let alpha = (opacity * 256.).round() as u32;
+    let skip = offset * frame.width() as usize * 4;
+    for (dst, src) in frame.data_mut()[skip..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(sheet.data().as_chunks::<4>().0)
+    {
+        // Blend two channels at once, leaving a byte per channel for the product.
+        const MASK: u32 = 0x00ff00ff;
+        let s = u32::from_le_bytes(*src);
+        let d = u32::from_le_bytes(*dst);
+        let keep = 256 - (((s >> 24) * alpha + 128) >> 8);
+        let rb = (((s & MASK) * alpha + (d & MASK) * keep) >> 8) & MASK;
+        let ga = (((s >> 8) & MASK) * alpha + ((d >> 8) & MASK) * keep) & !MASK;
+        *dst = (rb | ga).to_le_bytes();
+    }
+}
+
 impl Ui {
     pub fn new(mut cfg: Config, screens: Vec<Screen>) -> Self {
         if cfg.screen >= screens.len() {
@@ -1090,19 +1112,8 @@ impl Ui {
             g.sheet = Option::None;
         }
         if let Some(sheet) = &g.sheet {
-            let offset = ((1. - opacity) * 10. * g.s).round() as i32;
-            let paint = tiny_skia::PixmapPaint {
-                opacity,
-                ..Default::default()
-            };
-            g.pix.draw_pixmap(
-                0,
-                offset,
-                sheet.as_ref(),
-                &paint,
-                tiny_skia::Transform::identity(),
-                Option::None,
-            );
+            let offset = ((1. - opacity) * 10. * g.s).round() as usize;
+            blend_sheet(&mut g.pix, sheet, offset, opacity);
         }
         g.round_window();
     }
@@ -1152,7 +1163,7 @@ impl Ui {
         self.hit(958, 20, 42, 40, Minimize);
         self.hit(1011, 20, 42, 40, Quit);
         if self.panel == Panel::Menu {
-            g.glass([272, 52, 188, 244], 16, 0x1e1e20, 0.96);
+            g.translucent(272, 52, 188, 244, 16, 0x202022, 248);
             for (row, i) in SCENE_ORDER.into_iter().enumerate() {
                 let y = 72 + row as i32 * 34;
                 if self.hit(276, y - 16, 180, 32, Background(i)) {
@@ -1198,7 +1209,10 @@ impl Ui {
         );
         self.hit(306, y, 468, h, Block);
         g.translucent(302, y + 2, 476, h + 6, 25, 0, 19);
-        g.glass([306, y, 468, h], 20, 0x202022, 0.94);
+        // The sheet sits on a uniform scrim. No need to sample or refract
+        // a quarter-million copies of the same background pixel.
+        g.translucent(306, y, 468, h, 20, 0x222224, 243);
+        g.translucent(307, y + 1, 466, h - 2, 19, 0x1e1e20, 60);
         g.text(334, y + 39, title, 21, 1, INK);
         match self.panel {
             Panel::Apps => {
@@ -1526,6 +1540,38 @@ mod tests {
     use super::*;
     fn ui() -> Ui {
         Ui::new(Config::default(), vec![Screen::default()])
+    }
+    #[test]
+    #[ignore = "Manual editor render benchmark"]
+    fn measure_frames() {
+        use std::time::{Duration, Instant};
+        for scale in [1., 2.] {
+            let mut u = ui();
+            let mut g = Canvas::new(scale);
+            g.motion.enabled = true;
+            u.draw(&mut g);
+            for action in [Tab(2), Settings] {
+                let mut times = vec![];
+                let mut now = Instant::now();
+                for i in 0..36 {
+                    if i % 12 == 0 {
+                        u.click(action);
+                    }
+                    if i % 12 == 6 {
+                        u.click(if action == Settings { Close } else { Tab(0) });
+                    }
+                    now += Duration::from_millis(16);
+                    let start = Instant::now();
+                    u.draw_at(&mut g, now);
+                    times.push(start.elapsed().as_micros());
+                }
+                times.sort_unstable();
+                println!(
+                    "{scale}x {action:?} median {} us, p95 {} us",
+                    times[18], times[34]
+                );
+            }
+        }
     }
     // Use a simulated clock so tests do not sleep or depend on refresh rate.
     // Set PINPOINT_FRAMES to an existing folder to export the README demo.

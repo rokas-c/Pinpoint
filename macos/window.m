@@ -341,13 +341,11 @@ static void setupKeys(void){
         pp_app(NULL,NULL);pp_app("invalid.test.application","Test");pp_app("",NULL);
         pp_event(0,600,40,0);[view refresh];pp_event(0,365,291,0);
         updateOverlay();if(overlay.visible)exit(27);
+        int flags[5]={0};
+        if(!pp_overlay(flags,"invalid.test.application")||!flags[4])exit(30);
         [view refresh];pp_event(0,600,40,0);[view refresh];pp_event(0,360,189,0);
         updateOverlay();if(!overlay.visible)exit(28);
         if(statusItem.menu.numberOfItems!=5)exit(29);
-        int flags[5]={0};
-        pp_event(0,600,40,0);[view refresh];pp_event(0,365,291,0);
-        if(!pp_overlay(flags,"invalid.test.application")||!flags[4])exit(30);
-        [view refresh];pp_event(0,600,40,0);[view refresh];pp_event(0,360,189,0);
         hideEditor();if(view.image||view.frames)exit(31);
         hidden=NO;[view refresh];if(!view.image)exit(32);
         NSLog(@"Pinpoint macOS smoke test passed on %@",NSStringFromClass(surface.class));
