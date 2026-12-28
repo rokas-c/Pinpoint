@@ -202,6 +202,7 @@ struct Host {
     hooks: Vec<HWINEVENTHOOK>,
     focused: HWND,
     pending: Cell<bool>,
+    needs_paint: Cell<bool>,
     animate: bool,
     surface: Option<Surface>,
     clock: HANDLE,
@@ -627,6 +628,10 @@ impl Host {
     // A layered window has no GDI backing store. Upload the first frame
     // before showing it, then repaint on demand even if WM_PAINT is suppressed.
     unsafe fn redraw(&self) {
+        self.needs_paint.set(true);
+        self.request_frame()
+    }
+    unsafe fn request_frame(&self) {
         if !self.pending.replace(true) && PostMessageW(self.editor, RENDER, 0, 0) == 0 {
             self.pending.set(false)
         }
@@ -648,7 +653,11 @@ impl Host {
         let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
         g.motion.enabled = self.animate;
         let start = std::time::Instant::now();
-        self.ui.draw(g);
+        if self.needs_paint.replace(false) {
+            self.ui.draw(g);
+        } else {
+            self.ui.draw_at(g, start);
+        }
         if self.surface.is_none() {
             self.surface = Surface::new(&g.pix);
         }
@@ -774,7 +783,7 @@ impl Host {
                 self.pending.set(false);
                 self.render()
             }
-            WM_TIMER if w == 4 && self.ticking => self.redraw(),
+            WM_TIMER if w == 4 && self.ticking => self.request_frame(),
             WM_TIMER if w == 1 => self.save(),
             WM_TIMER if w == 2 => self.sync(),
             FOCUS => self.sync(),
@@ -1132,6 +1141,7 @@ pub fn run() {
                 last: None,
                 focused: null_mut(),
                 pending: Cell::new(false),
+                needs_paint: Cell::new(true),
                 animate: motion_enabled(),
                 ticking: false,
                 hooks: vec![],
@@ -1165,7 +1175,7 @@ pub fn run() {
                             if let Some(h) = c.borrow().as_ref()
                                 && h.ticking
                             {
-                                h.redraw()
+                                h.request_frame()
                             }
                         });
                     }

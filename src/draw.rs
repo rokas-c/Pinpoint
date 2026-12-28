@@ -110,6 +110,7 @@ pub struct Canvas {
     missing: bool,
     previous_scene: Option<Pixmap>,
     pub sheet: Option<Pixmap>,
+    pub backdrop: Option<Pixmap>,
     pub motion: crate::motion::Motion,
     tiles: [Option<Pixmap>; SCENES.len()],
 }
@@ -155,6 +156,7 @@ impl Canvas {
             missing: false,
             previous_scene: None,
             sheet: None,
+            backdrop: None,
             motion: Default::default(),
             tiles: std::array::from_fn(|_| None),
             pointer: (-500, -500),

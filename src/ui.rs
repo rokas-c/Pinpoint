@@ -127,7 +127,7 @@ fn blend_sheet(frame: &mut Pixmap, sheet: &Pixmap, offset: usize, opacity: f32) 
         const MASK: u32 = 0x00ff00ff;
         let s = u32::from_le_bytes(*src);
         let d = u32::from_le_bytes(*dst);
-        let keep = 256 - (((s >> 24) * alpha + 128) >> 8);
+        let keep = 256 - ((s >> 24) * alpha + 127) / 255;
         let rb = (((s & MASK) * alpha + (d & MASK) * keep) >> 8) & MASK;
         let ga = (((s >> 8) & MASK) * alpha + ((d >> 8) & MASK) * keep) & !MASK;
         *dst = (rb | ga).to_le_bytes();
@@ -887,11 +887,20 @@ impl Ui {
         g.center(969, 319, &t, 14, 1, WHITE);
     }
     pub fn draw(&mut self, g: &mut Canvas) {
+        g.backdrop = Option::None;
         self.draw_at(g, std::time::Instant::now())
     }
-    fn draw_at(&mut self, g: &mut Canvas, now: std::time::Instant) {
-        self.hits.clear();
+    pub fn draw_at(&mut self, g: &mut Canvas, now: std::time::Instant) {
         g.motion.advance(self, now);
+        // Only clock ticks can reuse a frame. Input and state changes call draw().
+        if g.motion.panel_only
+            && let Some(base) = &g.backdrop
+        {
+            g.pix.data_mut().copy_from_slice(base.data());
+            self.composite(g);
+            return;
+        }
+        self.hits.clear();
         g.clear();
         g.pointer = self.pointer;
         self.hit(0, 0, W, 78, Move);
@@ -1097,7 +1106,6 @@ impl Ui {
         }
         // A separate sheet lets the menu follow the same easing in both
         // directions. Discard its buffer as soon as the closing frame settles.
-        let opacity = g.motion.panel.value;
         if self.panel != Panel::Main {
             let mut layer = g
                 .sheet
@@ -1108,7 +1116,19 @@ impl Ui {
             self.modal(g);
             std::mem::swap(&mut g.pix, &mut layer);
             g.sheet = Some(layer);
-        } else if opacity == 0. {
+        }
+        if g.motion.panel_only && g.motion.active && g.sheet.is_some() {
+            g.backdrop = Some(g.pix.clone());
+        }
+        self.composite(g);
+    }
+
+    fn composite(&self, g: &mut Canvas) {
+        let opacity = g.motion.panel.value;
+        if !g.motion.active {
+            g.backdrop = Option::None;
+        }
+        if self.panel == Panel::Main && opacity == 0. {
             g.sheet = Option::None;
         }
         if let Some(sheet) = &g.sheet {
@@ -1562,6 +1582,9 @@ mod tests {
                     }
                     now += Duration::from_millis(16);
                     let start = Instant::now();
+                    if i % 6 == 0 {
+                        g.backdrop = Option::None;
+                    }
                     u.draw_at(&mut g, now);
                     times.push(start.elapsed().as_micros());
                 }

@@ -40,6 +40,7 @@ impl Track {
 pub struct Motion {
     pub enabled: bool,
     pub active: bool,
+    pub panel_only: bool,
     pub row: Track,
     pub tab: Track,
     pub zoom: Track,
@@ -113,6 +114,7 @@ impl Motion {
                 self.startup
                     .update(now, u.startup as u8 as f32, 165, snap || old.4 != state.4);
         }
+        self.panel_only = !self.active;
         let open = u.panel != Panel::Main;
         self.active |=
             self.panel
