@@ -47,8 +47,13 @@ jobs:
       - name: Verify executable metadata
         run: |
           if ((Get-Item target/release/pinpoint.exe).VersionInfo.ProductName -ne 'Pinpoint') { throw 'Missing app resources' }
+      - name: Bundle Windows notices
+        run: |
+          New-Item dist -ItemType Directory
+          Copy-Item target/release/pinpoint.exe dist/Pinpoint.exe
+          Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt,licenses/LiquidGlass-MIT.txt dist/
       - uses: actions/upload-artifact@v7
         with:
           name: Windows
-          path: target/release/pinpoint.exe
+          path: dist/
           if-no-files-found: error

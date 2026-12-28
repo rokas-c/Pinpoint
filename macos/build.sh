@@ -9,7 +9,7 @@ for arch in aarch64 x86_64; do
   cargo build --locked --release --target "$arch-apple-darwin"
 done
 cp macos/Info.plist "$app/Contents/Info.plist"
-cp THIRD-PARTY-NOTICES.txt licenses/LiquidGlass-MIT.txt "$app/Contents/Resources/"
+cp LICENSE THIRD-PARTY-NOTICES.txt licenses/LiquidGlass-MIT.txt "$app/Contents/Resources/"
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/pinpoint -output "$app/Contents/MacOS/Pinpoint"
 lipo "$app/Contents/MacOS/Pinpoint" -verify_arch x86_64 arm64
 for n in 16 32 128 256 512; do

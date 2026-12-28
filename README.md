@@ -94,6 +94,10 @@ dist/Pinpoint.app/Contents/MacOS/Pinpoint --smoke-test
 
 The [build workflow](https://github.com/rokas-c/Pinpoint/actions/workflows/build.yml) runs tests and checks the packaged Mac app. The Windows tray test uses a temporary profile. Quit other instances before running `./tests/windows-tray.ps1` from PowerShell after a release build.
 
+## License
+
+Pinpoint’s original source code is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Copyright © 2026 rokas-c and contributors. You may redistribute and modify the code under those terms. It comes without warranty. The [LiquidGlass license](licenses/LiquidGlass-MIT.txt), [dependency notices](THIRD-PARTY-NOTICES.txt) and game screenshot rights remain separate.
+
 ## Credits
 
 The [glass renderer](src/glass.rs) adapts the superellipse distance, lens and highlight functions in [OverShifted/LiquidGlass](https://github.com/OverShifted/LiquidGlass/blob/3797fa541c1f026c521a75885ee271f03bdf9f0f/assets/shaders/BatchRenderer2D.glsl) by Sepehr Kalanaki under the [MIT license](licenses/LiquidGlass-MIT.txt). See [dependency notices](THIRD-PARTY-NOTICES.txt).
