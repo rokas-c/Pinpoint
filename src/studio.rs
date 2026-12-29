@@ -237,9 +237,27 @@ impl Ui {
             g.text(328, y, &fit(g, name, 16, 352), 16, 1, INK);
             let key = match a {
                 Rename => "F2",
-                Add => "Ctrl D",
-                Mini => "Ctrl M",
-                Sidebar => "Ctrl B",
+                Add => {
+                    if cfg!(target_os = "macos") {
+                        "Cmd D"
+                    } else {
+                        "Ctrl D"
+                    }
+                }
+                Mini => {
+                    if cfg!(target_os = "macos") {
+                        "Cmd Shift M"
+                    } else {
+                        "Ctrl M"
+                    }
+                }
+                Sidebar => {
+                    if cfg!(target_os = "macos") {
+                        "Cmd B"
+                    } else {
+                        "Ctrl B"
+                    }
+                }
                 Trash => "Delete",
                 _ => "",
             };
@@ -312,7 +330,11 @@ impl Ui {
         g.text(
             264,
             top + h - 48,
-            "Ctrl + K   Find commands and presets",
+            if cfg!(target_os = "macos") {
+                "Cmd + K   Find commands and presets"
+            } else {
+                "Ctrl + K   Find commands and presets"
+            },
             14,
             0,
             MUTED,
@@ -379,10 +401,34 @@ impl Ui {
     }
     pub(super) fn tip(&self, g: &mut Canvas) {
         let t = match self.hover {
-            Sidebar if self.cfg.compact => "Expand sidebar   Ctrl B",
-            Sidebar => "Collapse sidebar   Ctrl B",
-            Mini => "Mini editor   Ctrl M",
-            Palette => "Search   Ctrl K",
+            Sidebar if self.cfg.compact => {
+                if cfg!(target_os = "macos") {
+                    "Expand sidebar   Cmd B"
+                } else {
+                    "Expand sidebar   Ctrl B"
+                }
+            }
+            Sidebar => {
+                if cfg!(target_os = "macos") {
+                    "Collapse sidebar   Cmd B"
+                } else {
+                    "Collapse sidebar   Ctrl B"
+                }
+            }
+            Mini => {
+                if cfg!(target_os = "macos") {
+                    "Mini editor   Cmd Shift M"
+                } else {
+                    "Mini editor   Ctrl M"
+                }
+            }
+            Palette => {
+                if cfg!(target_os = "macos") {
+                    "Search   Cmd K"
+                } else {
+                    "Search   Ctrl K"
+                }
+            }
             Profiles if self.cfg.compact => "Game profiles",
             Settings if self.cfg.compact => "Settings",
             Share if self.cfg.compact => "Share preset",

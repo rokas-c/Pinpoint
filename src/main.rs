@@ -1,6 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod draw;
-#[cfg(windows)]
 mod games;
 mod glass;
 mod http;
@@ -10,15 +9,13 @@ mod icon;
 mod mac;
 mod model;
 mod motion;
-#[cfg(windows)]
 mod portable;
-#[cfg(windows)]
 mod practice;
 mod scenes;
 mod share;
 mod updates;
-#[cfg(windows)]
 mod visibility;
+mod wheel;
 #[cfg(target_os = "macos")]
 use mac as platform;
 #[cfg(windows)]

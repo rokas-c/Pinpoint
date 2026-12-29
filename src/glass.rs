@@ -97,7 +97,6 @@ pub fn prism(w: u32, h: u32) -> Pixmap {
 impl Canvas {
     // Refract the pixels already painted behind a control. Read from a separate
     // patch so that the sampling order cannot smear the edge.
-    #[cfg(windows)]
     pub fn highlight(&mut self, x: i32, y: i32, w: i32) {
         let (mx, my) = self.pointer;
         let proximity = 1. - ((my - y).abs() as f32 / 72.).min(1.);

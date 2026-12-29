@@ -152,7 +152,6 @@ impl Motion {
         }
         self.panel_only = !self.active;
         let open = u.panel != Panel::Main;
-        #[cfg(windows)]
         let open = open && u.panel != Panel::Sampling;
         self.active |= self.panel.update(
             now,

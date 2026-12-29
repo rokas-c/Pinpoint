@@ -35,7 +35,9 @@ The Windows executable is unsigned. The universal Mac app is ad hoc signed and h
 
 App mode follows the chosen app’s front window and disappears when you switch away. Windows uses the client area. On macOS, the window bounds may include a title bar. Exclusive fullscreen, games that restrict overlays, or windows the system cannot identify may prevent it from appearing. Check your game's rules before playing.
 
-## Windows editor controls
+## Editor controls
+
+The table uses Windows keys. On Mac, use **Command + K** for search, **Command + B** for the sidebar, and **Command + Shift + M** for the floating editor. Command + M minimizes the window. Click the menu bar sight for preset selection and editor controls.
 
 The first time you open the editor, choose a crosshair from the gallery. Use the arrow keys or click a design and select **Use preset**. Existing profiles open directly in the editor.
 
@@ -66,7 +68,9 @@ Open the game, pick a preset and choose **Game profiles** in the sidebar. Click 
 
 In **Global** mode the overlay uses the focused game's design on the selected monitor. Switching to an unassigned app restores your manual selection. If you limit the overlay to one app, that visibility restriction still applies. Renaming or moving presets preserves assignments. Duplicating a preset copies just its design.
 
-## Gaming controls on Windows
+## Gaming controls
+
+On Mac, use **Control + Option** in place of **Ctrl + Alt**. On a supported gamepad, hold Options or Menu and tap D-pad left or right. Right-click switching listens for secondary clicks while enabled. The wheel listens for movement and scrolling only while open. Controller support enables gamepad input in the background.
 
 Select a preset and open **Gaming** in the sidebar. New global shortcuts, mouse input and controller support start off. Enable what you use and close the sheet with **Done**.
 
@@ -82,7 +86,7 @@ Switching by shortcut, wheel or controller in a linked game temporarily override
 
 ### Game profiles and calibration
 
-**Game profiles** lists linked games first, then suggested installs and running apps. Opening it or choosing **Refresh** checks known executable locations in local Steam libraries and common install folders for Counter-Strike 2, Rust, Escape from Tarkov, Halo Infinite and Destiny 2. If a game is missing, launch it and refresh. Detection never assigns a preset automatically.
+**Game profiles** lists linked games first, followed by running apps on Mac. On Windows, it also suggests installed games. Opening it on Windows or choosing **Refresh** checks known executable locations in local Steam libraries and common install folders for Counter-Strike 2, Rust, Escape from Tarkov, Halo Infinite and Destiny 2. If a game is missing, launch it and refresh. Detection never assigns a preset automatically.
 
 Link a game and click the sliders icon on its row to hide the sight in that game, select a specific monitor or set a separate position. The default monitor follows the main display setting or selected app window. A fixed monitor overrides window centering and falls back to the default while disconnected.
 
@@ -90,7 +94,7 @@ Open **Gaming → Calibrate** for the default position or **Game settings → Ca
 
 **Gaming → Game guide** includes display suggestions and links to [Valve](https://help.steampowered.com/en/faqs/view/09a0-4879-4353-ef95), [Facepunch](https://support.facepunchstudios.com/hc/en-us/articles/6142365522577-Can-I-use-third-party-crosshairs-in-Rust), [Halo Support](https://support.halowaypoint.com/hc/en-us/articles/4407649252116-Guide-to-Halo-Infinite-Game-Settings) and [Bungie](https://help.bungie.net/hc/en-us/articles/360049199891-Destiny-2-PC-and-Third-Party-Application-Feature-Compatibility). Display recommendations do not guarantee permission or compatibility. Check current game, server and tournament rules.
 
-## Crosshair testing on Windows
+## Crosshair testing
 
 Open **Testing** in the sidebar. Choose a preset with the top-left arrows. Changes here leave your saved designs, active game profiles and editor selection alone. The regular overlay hides while the testing window is focused. Click **Editor** to return.
 
@@ -128,7 +132,7 @@ If one of the three built-in global shortcuts is already taken, Pinpoint tries a
 
 The editor uses a transparent surface with Windows acrylic or native AppKit glass where available. The operating system controls blur. The editor respects reduced motion and requests animation frames for transitions and active testing drills. Selection highlights, switches, panels and zoom animate independently of the in-game reticle. Hiding or minimizing releases the editor canvas.
 
-Pinpoint uses a separate, click-through window. It does not inject code or read game memory. Only the explicitly activated Windows eyedropper reads the color under the pointer. Windows uses foreground and window events, with a timer fallback. macOS checks window geometry four times a second while the selected app is in front. Global mode needs no position polling. On Windows, Pinpoint registers for raw mouse input only while ADS is enabled with the overlay on or while the wheel is open. It uses movement only for the open wheel. XInput polling runs only when controller support is enabled and slows down when no controller is connected.
+Pinpoint uses a separate, click-through window. It does not inject code or read game memory. The eyedropper uses the native Mac color sampler or reads a single pixel on Windows. Windows uses foreground and window events, with a timer fallback. macOS checks window geometry four times a second while the selected app is in front. Global mode needs no position polling. On Windows, Pinpoint registers for raw mouse input only while ADS is enabled with the overlay on or while the wheel is open. It uses movement only for the open wheel. XInput polling runs only when controller support is enabled and slows down when no controller is connected.
 
 Grid, Graphite, Snow and Prism work offline. Selecting **CS2**, **Rust** or **Tarkov** downloads the corresponding [store screenshot](assets/scenes/SOURCES.txt) from Steam’s image CDN over HTTPS on first use. The JPEG stays in the local `Scenes` folder for offline use. If the download fails, select the scene again to retry. The request uses a fixed image URL and includes no preset or app selection data.
 
@@ -137,7 +141,11 @@ Quit Pinpoint before backing up or replacing `profiles.json`. This file stores d
 | Platform | Local data folder |
 | --- | --- |
 | Windows | `PinpointData` beside `Pinpoint.exe` |
-| macOS | `~/Library/Application Support/Pinpoint` |
+| macOS | `~/Library/Application Support/Pinpoint` for an installed app, or `PinpointData` beside a portable app |
+
+### Portable storage on macOS
+
+For an installed copy, keep `Pinpoint.app` in Applications. To carry your setup, quit Pinpoint and move the app into its own writable folder outside Applications. Launch it there to copy your existing profiles and downloaded scenes into `PinpointData`. Take both the app and that folder with you. If macOS runs a downloaded app from a temporary location, Pinpoint uses Application Support. No files are saved inside the signed app bundle.
 
 ### Portable storage on Windows
 

@@ -1,5 +1,8 @@
+#[cfg(windows)]
 use crate::model::Target;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use windows_sys::{Win32::System::Registry::*, w};
 
 pub struct Entry {
@@ -7,6 +10,7 @@ pub struct Entry {
     pub mode: &'static str,
     pub notes: [&'static str; 2],
     // Relative to steamapps/common, or to the drive for a standalone install.
+    #[cfg(windows)]
     pub file: &'static str,
     pub source: Option<&'static str>,
 }
@@ -14,6 +18,7 @@ pub struct Entry {
 pub const GUIDE: &[Entry] = &[
     Entry {
         name: "Counter-Strike 2",
+        #[cfg(windows)]
         file: r"Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
         mode: "Try Fullscreen Windowed",
         notes: [
@@ -24,6 +29,7 @@ pub const GUIDE: &[Entry] = &[
     },
     Entry {
         name: "Rust",
+        #[cfg(windows)]
         file: r"Rust\RustClient.exe",
         mode: "Try borderless or windowed",
         notes: [
@@ -36,6 +42,7 @@ pub const GUIDE: &[Entry] = &[
     },
     Entry {
         name: "Escape from Tarkov",
+        #[cfg(windows)]
         file: r"Battlestate Games\EFT\EscapeFromTarkov.exe",
         mode: "Windowed overlay unverified",
         notes: [
@@ -46,6 +53,7 @@ pub const GUIDE: &[Entry] = &[
     },
     Entry {
         name: "Halo Infinite",
+        #[cfg(windows)]
         file: r"Halo Infinite\HaloInfinite.exe",
         mode: "Try Borderless Fullscreen",
         notes: [
@@ -58,6 +66,7 @@ pub const GUIDE: &[Entry] = &[
     },
     Entry {
         name: "Destiny 2",
+        #[cfg(windows)]
         file: r"Destiny 2\destiny2.exe",
         mode: "Overlay restrictions",
         notes: [
@@ -70,6 +79,7 @@ pub const GUIDE: &[Entry] = &[
     },
 ];
 
+#[cfg(windows)]
 fn steam_path() -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut size = size_of_val(&buf) as u32;
@@ -92,6 +102,7 @@ fn steam_path() -> Option<PathBuf> {
     )))
 }
 
+#[cfg(windows)]
 fn libraries(root: &Path, vdf: &str) -> Vec<PathBuf> {
     let mut paths = vec![root.to_owned()];
     for line in vdf.lines() {
@@ -109,6 +120,7 @@ fn libraries(root: &Path, vdf: &str) -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(windows)]
 fn find_in(base: &Path, output: &mut Vec<Target>) {
     for game in GUIDE {
         let path = base.join(game.file);
@@ -122,6 +134,7 @@ fn find_in(base: &Path, output: &mut Vec<Target>) {
 }
 
 // Probe known paths only. No recursive drive scans, process inspection or network requests.
+#[cfg(windows)]
 pub fn discover() -> Vec<Target> {
     let mut found = vec![];
     let root = steam_path().unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\Steam"));
@@ -137,6 +150,7 @@ pub fn discover() -> Vec<Target> {
 }
 
 #[test]
+#[cfg(windows)]
 fn secondary_libraries_and_installed_files() {
     let root = Path::new(r"C:\Steam");
     let list = libraries(

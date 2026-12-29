@@ -74,7 +74,6 @@ pub struct Config {
     pub selected: usize,
     pub enabled: bool,
     pub screen: usize,
-    #[cfg(windows)]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub monitor_id: String,
     pub offset: [i32; 2],
@@ -199,7 +198,6 @@ impl Default for Config {
             selected: 0,
             enabled: true,
             screen: 0,
-            #[cfg(windows)]
             monitor_id: String::new(),
             offset: [0, 0],
             scene: 0,
@@ -273,7 +271,7 @@ impl Config {
                 .unwrap_or(self.selected),
         )
     }
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     // A profile changes only the rendered sight. Never switch the editing
     // selection, history, or manual fallback just because focus changed.
     pub fn overlay_design(&self, front: Option<&str>) -> Option<&Design> {
@@ -283,15 +281,8 @@ impl Config {
     pub fn edit(&mut self) -> &mut Design {
         &mut self.presets[self.selected].design
     }
-    #[cfg(windows)]
     pub(crate) fn path() -> PathBuf {
         crate::portable::profile()
-    }
-    #[cfg(target_os = "macos")]
-    pub(crate) fn path() -> PathBuf {
-        let base =
-            PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Application Support");
-        base.join("Pinpoint").join("profiles.json")
     }
     pub fn load() -> Self {
         let mut settings: Self = std::fs::read(Self::path())

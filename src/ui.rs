@@ -1,15 +1,11 @@
 use crate::{draw::*, model::*};
 use tiny_skia::Pixmap;
-#[cfg(windows)]
 #[path = "gaming_ui.rs"]
 pub mod gaming;
-#[cfg(windows)]
 #[path = "studio.rs"]
 pub mod studio;
-#[cfg(windows)]
 #[path = "testing.rs"]
 pub mod testing;
-#[cfg(windows)]
 use gaming::{Command, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -28,26 +24,16 @@ pub enum Action {
     Rename,
     Trash,
     Settings,
-    #[cfg(windows)]
     Palette,
-    #[cfg(windows)]
     Run(usize),
-    #[cfg(windows)]
     Mini,
-    #[cfg(windows)]
     Sidebar,
-    #[cfg(windows)]
     Dropper,
-    #[cfg(windows)]
     Welcome,
-    #[cfg(windows)]
     Choose(usize),
-    #[cfg(windows)]
     Cycle(i32),
     ReduceMotion,
-    #[cfg(windows)]
     Play(Command),
-    #[cfg(windows)]
     Lab(testing::Cmd),
     Profiles,
     Share,
@@ -99,17 +85,12 @@ pub enum Panel {
     Main,
     Menu,
     DisplayOptions,
-    #[cfg(windows)]
     Commands,
-    #[cfg(windows)]
     Gallery,
-    #[cfg(windows)]
     Sampling,
     Apps,
     Games,
-    #[cfg(windows)]
     Play(View),
-    #[cfg(windows)]
     Testing,
     Sharing,
     Software,
@@ -131,9 +112,7 @@ impl Hit {
 }
 #[derive(Clone, Default)]
 pub struct Screen {
-    #[cfg(windows)]
     pub id: String,
-    #[cfg(windows)]
     pub hz: u32,
     #[cfg(windows)]
     pub x: i32,
@@ -143,11 +122,8 @@ pub struct Screen {
     pub h: i32,
 }
 pub struct Ui {
-    #[cfg(windows)]
     pub play: gaming::State,
-    #[cfg(windows)]
     pub studio: studio::Studio,
-    #[cfg(windows)]
     pub testing: testing::Testing,
     pub cfg: Config,
     pub screens: Vec<Screen>,
@@ -198,7 +174,6 @@ fn blend_sheet(frame: &mut Pixmap, sheet: &Pixmap, offset: usize, opacity: f32) 
     }
 }
 
-#[cfg(windows)]
 pub fn resolve_display(cfg: &mut Config, screens: &[Screen]) {
     // Keep an unplugged monitor's identity, even when saving other edits.
     if !cfg.monitor_id.is_empty() {
@@ -216,17 +191,13 @@ pub fn resolve_display(cfg: &mut Config, screens: &[Screen]) {
 
 impl Ui {
     pub fn new(mut cfg: Config, screens: Vec<Screen>) -> Self {
-        #[cfg(windows)]
         resolve_display(&mut cfg, &screens);
         if cfg.screen >= screens.len() {
             cfg.screen = 0
         }
         let mut ui = Self {
-            #[cfg(windows)]
             play: Default::default(),
-            #[cfg(windows)]
             studio: Default::default(),
-            #[cfg(windows)]
             testing: Default::default(),
             history: vec![(cfg.presets.clone(), cfg.selected, cfg.controls.hide_ads)],
             cursor: 0,
@@ -294,7 +265,6 @@ impl Ui {
         self.best_tab()
     }
     pub fn press(&mut self, hit: Hit, x: i32, y: i32) {
-        #[cfg(windows)]
         if hit.action == Lab(testing::Cmd::Field) {
             self.pointer = (x, y);
             self.hover = hit.action;
@@ -408,7 +378,6 @@ impl Ui {
         let d = &self.cfg.current().design;
         match k {
             8 => d.layers[self.tab].alpha,
-            #[cfg(windows)]
             9 | 10 if self.panel == Panel::Play(View::Align) => self.alignment()[k - 9],
             9 | 10 => self.cfg.offset[k - 9],
             _ => d.v[k],
@@ -419,7 +388,6 @@ impl Ui {
         let value = n.clamp(lo, hi);
         match k {
             8 => self.cfg.edit().layers[self.tab].alpha = value,
-            #[cfg(windows)]
             9 | 10 if self.panel == Panel::Play(View::Align) => {
                 let mut xy = self.alignment();
                 xy[k - 9] = value;
@@ -466,7 +434,6 @@ impl Ui {
         u32::from_str_radix(&self.buffer, 16).ok()
     }
     pub fn type_char(&mut self, ch: char) {
-        #[cfg(windows)]
         if self.panel == Panel::Commands {
             if ch == '\u{8}' {
                 self.studio.query.pop();
@@ -516,7 +483,6 @@ impl Ui {
         }
     }
     pub fn enter(&mut self) {
-        #[cfg(windows)]
         if self.panel == Panel::Commands {
             if self.studio.row >= self.commands().len() {
                 return;
@@ -531,18 +497,15 @@ impl Ui {
         }
     }
     pub fn escape(&mut self) {
-        #[cfg(windows)]
         if self.panel == Panel::Sampling {
             self.panel = Panel::Color;
             self.studio.sample = Option::None;
             return;
         }
-        #[cfg(windows)]
         if self.panel == Panel::Testing {
             self.lab_escape();
             return;
         }
-        #[cfg(windows)]
         if matches!(self.panel, Panel::Play(_)) && self.input == None {
             self.play_command(Command::Back);
             return;
@@ -554,7 +517,6 @@ impl Ui {
         }
     }
     fn dismiss(&mut self) {
-        #[cfg(windows)]
         if self.panel == Panel::Testing {
             self.testing = Default::default();
             self.hover = None;
@@ -574,7 +536,6 @@ impl Ui {
         self.set_apps(apps);
         self.apps
             .sort_by_key(|a| self.cfg.assigned(&a.id).is_none());
-        #[cfg(windows)]
         self.merge_installed();
     }
     fn import(&mut self, code: &str) {
@@ -599,7 +560,6 @@ impl Ui {
         self.click(Rename);
     }
     pub fn click(&mut self, a: Action) {
-        #[cfg(windows)]
         if self.studio.mini
             && matches!(
                 a,
@@ -623,7 +583,6 @@ impl Ui {
             self.cfg.enabled ^= true;
             return;
         }
-        #[cfg(windows)]
         if a == Play(Command::Align) && self.panel == Panel::Main {
             self.play_command(Command::Open);
         }
@@ -635,7 +594,6 @@ impl Ui {
             return;
         }
         self.commit();
-        #[cfg(windows)]
         if let Panel::Play(_) = self.panel
             && a == Confirm
         {
@@ -643,11 +601,8 @@ impl Ui {
             return;
         }
         match a {
-            #[cfg(windows)]
             Play(cmd) => self.play_command(cmd),
-            #[cfg(windows)]
             Lab(cmd) => self.lab_action(cmd, std::time::Instant::now()),
-            #[cfg(windows)]
             Palette => {
                 self.dismiss();
                 self.panel = Panel::Commands;
@@ -655,36 +610,29 @@ impl Ui {
                 self.studio.row = 0;
                 self.input = Palette;
             }
-            #[cfg(windows)]
             Run(i) => {
                 if let Some((_, action)) = self.commands().get(i).cloned() {
                     self.dismiss();
                     self.click(action);
                 }
             }
-            #[cfg(windows)]
             Sidebar => self.cfg.compact ^= true,
-            #[cfg(windows)]
             Mini => {
                 self.dismiss();
                 self.studio.mini ^= true;
             }
-            #[cfg(windows)]
             Cycle(step) => self.click(Select(
                 (self.cfg.selected as i32 + step).rem_euclid(self.cfg.presets.len() as i32)
                     as usize,
             )),
-            #[cfg(windows)]
             Dropper => {
                 self.studio.sample = Option::None;
                 self.panel = Panel::Sampling;
             }
-            #[cfg(windows)]
             Welcome => {
                 self.panel = Panel::Gallery;
                 self.studio.choice = self.cfg.selected;
             }
-            #[cfg(windows)]
             Choose(i) => self.studio.choice = i,
             ReduceMotion => self.cfg.reduce_motion ^= true,
             Select(i) => {
@@ -785,7 +733,6 @@ impl Ui {
             Close => self.dismiss(),
             Confirm => {
                 match self.panel {
-                    #[cfg(windows)]
                     Panel::Gallery => {
                         self.cfg.selected = self.studio.choice.min(self.cfg.presets.len() - 1);
                         self.best_tab();
@@ -847,7 +794,6 @@ impl Ui {
             Display(step) => {
                 self.cfg.screen =
                     (self.cfg.screen as i32 + step).rem_euclid(self.screens.len() as i32) as usize;
-                #[cfg(windows)]
                 {
                     self.cfg.monitor_id = self.screens[self.cfg.screen].id.clone();
                 }
@@ -898,11 +844,9 @@ impl Ui {
                     | Profiles
                     | Share
             ) && !self.cfg.reduce_motion;
-            #[cfg(windows)]
             let lit = lit
                 || (matches!(a, Mini | Sidebar | Palette | Choose(_) | Run(_))
                     && !self.cfg.reduce_motion);
-            #[cfg(windows)]
             if a == Lab(testing::Cmd::Field)
                 && self.panel == Panel::Testing
                 && self.testing.tracking()
@@ -912,7 +856,6 @@ impl Ui {
                 self.pointer = (x, y);
                 return moved;
             }
-            #[cfg(windows)]
             let lit = lit
                 || (!self.cfg.reduce_motion
                     && self.panel == Panel::Main
@@ -1031,13 +974,11 @@ impl Ui {
     fn sidebar(&mut self, g: &mut Canvas) {
         g.translucent(0, 0, 224, H, 0, 0x0c0c0e, 48);
         g.translucent(223, 0, 1, H, 0, WHITE, 28);
-        #[cfg(windows)]
         if self.cfg.compact {
             self.rail(g);
             return;
         }
         g.logo(16, 21);
-        #[cfg(windows)]
         self.tool_icon(g, 188, 40, "sidebar", Sidebar);
         g.text(60, 40, "Pinpoint", 20, 1, INK);
         g.text(24, 92, "Presets", 14, 1, MUTED);
@@ -1120,9 +1061,7 @@ impl Ui {
         }
         for (yy, icon, title, action) in [
             (528, "window", "Game profiles", Profiles),
-            #[cfg(windows)]
             (608, "cross", "Gaming", Play(Command::Open)),
-            #[cfg(windows)]
             (648, "outline", "Testing", Lab(testing::Cmd::Open)),
             (568, "share", "Share preset", Share),
         ] {
@@ -1133,24 +1072,7 @@ impl Ui {
             g.text(60, yy, title, 15, 1, INK);
             g.icon(188, yy, "next", MUTED);
         }
-        #[cfg(windows)]
         g.translucent(24, 671, 176, 1, 0, WHITE, 28);
-        #[cfg(not(windows))]
-        {
-            g.translucent(24, 596, 176, 1, 0, WHITE, 32);
-            g.text(24, 620, "Toggle overlay", 13, 1, MUTED);
-            if let Some(key) = self.shortcuts[0] {
-                let mut x = 24;
-                for k in shortcut_label(key).split('+') {
-                    let w = g.width(k.trim(), 13, 1) + 20;
-                    g.translucent(x, 636, w, 24, 6, WHITE, 24);
-                    g.center(x + w / 2, 648, k.trim(), 13, 1, INK);
-                    x += w + 4;
-                }
-            } else {
-                g.text(24, 648, "Shortcut unavailable", 14, 0, MUTED)
-            }
-        }
         if self.hit(12, 676, 200, 40, Settings) {
             g.translucent(12, 676, 200, 40, 10, WHITE, 22)
         }
@@ -1163,7 +1085,7 @@ impl Ui {
     }
     fn header(&mut self, g: &mut Canvas) {
         let mut name = self.cfg.current().name.clone();
-        let limit = if cfg!(windows) { 129 } else { 206 };
+        let limit = 129;
         if g.width(&name, 24, 1) > limit {
             while g.width(&name, 24, 1) > limit - 24 {
                 name.pop();
@@ -1180,7 +1102,6 @@ impl Ui {
             let hot = self.hit(end + 42, 24, 32, 32, Trash);
             g.icon(end + 58, 40, "trash", if hot { 0xe73949 } else { MUTED })
         }
-        #[cfg(windows)]
         {
             self.tool_icon(g, 478, 40, "search", Palette);
             self.tool_icon(g, 518, 40, "mini", Mini);
@@ -1284,20 +1205,11 @@ impl Ui {
         };
         g.center(969, 319, &t, 14, 1, WHITE);
     }
-    #[cfg(windows)]
     pub fn release_previews(&mut self) {
         self.thumbs.clear();
     }
     pub fn sampling_or_leaving(&self, old: Panel) -> bool {
-        #[cfg(windows)]
-        {
-            self.panel == Panel::Sampling || old == Panel::Sampling
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = old;
-            false
-        }
+        self.panel == Panel::Sampling || old == Panel::Sampling
     }
     pub fn draw(&mut self, g: &mut Canvas) {
         g.backdrop = Option::None;
@@ -1305,18 +1217,15 @@ impl Ui {
         self.draw_at(g, std::time::Instant::now())
     }
     pub fn draw_at(&mut self, g: &mut Canvas, now: std::time::Instant) {
-        #[cfg(windows)]
         if self.panel == Panel::Testing {
             self.draw_testing(g, now);
             return;
         }
         g.motion.advance(self, now);
-        #[cfg(windows)]
         if self.studio.mini {
             self.mini_editor(g);
             return;
         }
-        #[cfg(windows)]
         {
             g.inset = (self.inset() as f32 * g.s).round() as i32;
         }
@@ -1344,7 +1253,6 @@ impl Ui {
         self.hit(0, 0, W, 78, Move);
         self.sidebar(g);
         self.header(g);
-        #[cfg(windows)]
         if self.panel == Panel::Main && !self.cfg.reduce_motion && g.motion.enabled {
             g.highlight(256, 80, 792);
             g.highlight(256, 352, 792);
@@ -1378,7 +1286,6 @@ impl Ui {
         g.icon(975, 394, "reset", MUTED);
         g.text(992, 394, "Reset", 15, 1, MUTED);
         g.translucent(256, 432, 792, 268, 16, 0x101012, 54);
-        #[cfg(windows)]
         if self.panel == Panel::Main && !self.cfg.reduce_motion && g.motion.enabled {
             g.highlight(256, 432, 792);
         }
@@ -1551,14 +1458,12 @@ impl Ui {
                 MUTED,
             )
         }
-        #[cfg(windows)]
         if self.panel == Panel::Sampling {
             self.sampling_hud(g);
             g.sheet = Option::None;
             g.round_window();
             return;
         }
-        #[cfg(windows)]
         self.tip(g);
         // A separate sheet lets the menu follow the same easing in both
         // directions. Discard its buffer as soon as the closing frame settles.
@@ -1570,7 +1475,6 @@ impl Ui {
             layer.fill(tiny_skia::Color::TRANSPARENT);
             std::mem::swap(&mut g.pix, &mut layer);
             self.modal(g);
-            #[cfg(windows)]
             if self.cfg.compact && self.panel != Panel::Menu {
                 self.center_sheet(g);
             }
@@ -1669,7 +1573,6 @@ impl Ui {
             }
             return;
         }
-        #[cfg(windows)]
         match self.panel {
             Panel::Commands => {
                 self.palette(g);
@@ -1684,7 +1587,6 @@ impl Ui {
         let (title, h, button) = match self.panel {
             Panel::DisplayOptions => ("Settings", 536, "Done"),
             Panel::Games => ("Game profiles", 554, "Done"),
-            #[cfg(windows)]
             Panel::Play(view) => view.header(),
             Panel::Sharing => ("Share preset", 288, "Done"),
             Panel::Software => ("Software updates", 300, "Done"),
@@ -1717,7 +1619,6 @@ impl Ui {
         g.translucent(307, y + 1, 466, h - 2, 19, 0x1e1e20, 60);
         g.text(334, y + 39, title, 21, 1, INK);
         match self.panel {
-            #[cfg(windows)]
             Panel::Play(view) => {
                 self.play_sheet(g, y, h, view);
                 self.button(g, 636, y + h - 61, 110, button, Confirm, true);
@@ -1807,11 +1708,7 @@ impl Ui {
                     g.text(
                         334,
                         y + 119,
-                        if cfg!(windows) {
-                            "Click to link or unlink. Use the sliders icon to fine-tune."
-                        } else {
-                            "Click a game to assign this preset. Click again to unlink."
-                        },
+                        "Click to link or unlink. Use the sliders icon to fine-tune.",
                         14,
                         0,
                         MUTED,
@@ -1932,7 +1829,6 @@ impl Ui {
                             label.push('…');
                         }
                         g.text(544, yy, &label, 14, 1, if selected { INK } else { MUTED });
-                        #[cfg(windows)]
                         {
                             let hot = self.hit(704, yy - 18, 40, 36, Play(Command::Profile(i)));
                             if hot {
@@ -1942,17 +1838,12 @@ impl Ui {
                         }
                     }
                     if selected {
-                        g.icon(
-                            if games && cfg!(windows) { 683 } else { 722 },
-                            yy,
-                            "check",
-                            BLUE,
-                        )
-                    } else if games && linked.is_none() {
-                        #[cfg(windows)]
-                        if self.play.installed.iter().any(|a| a.id == self.apps[i].id) {
-                            g.text(614, yy, "Installed", 14, 1, MUTED);
-                        }
+                        g.icon(if games { 683 } else { 722 }, yy, "check", BLUE)
+                    } else if games
+                        && linked.is_none()
+                        && self.play.installed.iter().any(|a| a.id == self.apps[i].id)
+                    {
+                        g.text(614, yy, "Installed", 14, 1, MUTED);
                     }
                 }
                 g.rect(334, y + 444, 412, 1, 0, EDGE);
@@ -1970,7 +1861,6 @@ impl Ui {
                     0,
                     MUTED,
                 );
-                #[cfg(windows)]
                 if games {
                     self.button(
                         g,
@@ -2054,7 +1944,6 @@ impl Ui {
                 self.button(g, 494, y + h - 61, 132, "Quit Pinpoint", ExitApp, false);
                 let m = &self.screens[self.cfg.screen];
                 let label = format!("{}     {} × {}", self.cfg.screen + 1, m.w, m.h);
-                #[cfg(windows)]
                 let label = if m.hz > 1 {
                     format!("{label}    {} Hz", m.hz)
                 } else {
@@ -2156,7 +2045,6 @@ impl Ui {
                 }
                 g.rect(x, y + 317, 32, 28, 8, hsv(h, s, v));
                 g.border(x, y + 317, 32, 28, 8, EDGE);
-                #[cfg(windows)]
                 {
                     let old = self.cfg.current().design.layers[self.tab].rgb;
                     g.rect(334, y + 317, 17, 28, 5, old);
@@ -2167,8 +2055,6 @@ impl Ui {
                     g.icon(400, y + 331, "dropper", BLUE);
                     g.text(420, y + 331, "Eyedropper", 15, 1, BLUE);
                 }
-                #[cfg(not(windows))]
-                g.text(378, y + 331, "Hex color", 15, 1, INK);
                 self.hit(593, y + 312, 153, 38, Hex);
                 g.rect(593, y + 312, 153, 38, 9, 0x18181a);
                 let edit = self.input == Hex;

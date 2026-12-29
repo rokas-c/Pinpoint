@@ -228,7 +228,7 @@ impl Ui {
             Browse(step) => self.play.guide = cycle(self.play.guide, step, GUIDE.len()),
             Source => {
                 if let Some(url) = GUIDE[self.play.guide].source {
-                    crate::windows::open_url(url);
+                    crate::platform::open_url(url);
                 }
             }
         }
@@ -270,7 +270,7 @@ impl Ui {
                 } else if self.play.unavailable[key as usize - 1] {
                     format!("{key} unavailable")
                 } else {
-                    format!("Ctrl + Alt + {key}")
+                    shortcut_label(char::from(b'0' + key))
                 };
                 let pix = &self.thumbs[self.cfg.selected].1;
                 g.reticle(pix, 346, y + 84, g.s * (22. / pix.width() as f32).min(1.5));
@@ -330,13 +330,21 @@ impl Ui {
                 for (i, (title, keys, cmd, on)) in [
                     (
                         "Hold to hide",
-                        "Ctrl + Alt + H",
+                        if cfg!(target_os = "macos") {
+                            "Ctrl + Opt + H"
+                        } else {
+                            "Ctrl + Alt + H"
+                        },
                         Hold,
                         self.cfg.controls.hold,
                     ),
                     (
                         "Crosshair wheel",
-                        "Ctrl + Alt + W",
+                        if cfg!(target_os = "macos") {
+                            "Ctrl + Opt + W"
+                        } else {
+                            "Ctrl + Alt + W"
+                        },
                         Wheel,
                         self.cfg.controls.wheel,
                     ),
@@ -360,7 +368,11 @@ impl Ui {
                 g.text(
                     334,
                     y + 358,
-                    "Hold W with Ctrl + Alt, move the mouse, then release W.",
+                    if cfg!(target_os = "macos") {
+                        "Hold Ctrl + Opt + W, move the mouse, then release W."
+                    } else {
+                        "Hold W with Ctrl + Alt, move the mouse, then release W."
+                    },
                     14,
                     0,
                     MUTED,
@@ -391,7 +403,11 @@ impl Ui {
                 g.text(
                     334,
                     y + 451,
-                    "XInput  ·  Hold View / Back and tap D-pad left or right.",
+                    if cfg!(target_os = "macos") {
+                        "Hold Options or Menu and tap D-pad left or right."
+                    } else {
+                        "XInput  ·  Hold View / Back and tap D-pad left or right."
+                    },
                     14,
                     0,
                     MUTED,
@@ -443,7 +459,11 @@ impl Ui {
                 }
                 g.rect(334, y + 260, 412, 1, 0, EDGE);
                 for (i, line) in [
-                    "Pinpoint draws over the Windows desktop.",
+                    if cfg!(target_os = "macos") {
+                        "Pinpoint uses a separate macOS overlay window."
+                    } else {
+                        "Pinpoint draws over the Windows desktop."
+                    },
                     "Exclusive fullscreen may cover it. If a game blocks",
                     "overlays, leave the crosshair off.",
                 ]

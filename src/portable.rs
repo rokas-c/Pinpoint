@@ -1,4 +1,4 @@
-//! Resolve one Windows data folder per launch. Never redirect autosaves
+//! Resolve one data folder per launch. Never redirect autosaves
 //! mid-session if the user disconnects a removable drive.
 use crate::scenes;
 use std::{
@@ -9,15 +9,57 @@ use std::{
 
 pub fn profile() -> PathBuf {
     static FILE: LazyLock<PathBuf> = LazyLock::new(|| {
+        #[cfg(target_os = "macos")]
+        let local = PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join("Library/Application Support/Pinpoint");
+        #[cfg(windows)]
         let local =
             PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Pinpoint");
-        let dir = match std::env::current_exe() {
-            Ok(exe) => choose(&exe.with_file_name("PinpointData"), &local),
-            Err(_) => local,
-        };
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| portable_folder(&exe))
+            .map_or_else(|| local.clone(), |folder| choose(&folder, &local));
         dir.join("profiles.json")
     });
     FILE.clone()
+}
+
+fn portable_folder(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    #[cfg(target_os = "macos")]
+    let dir = {
+        let bundle = dir.parent()?.parent()?;
+        if bundle.extension()?.to_str()? != "app" || bundle.join("Contents/MacOS") != dir {
+            return None;
+        }
+        let parent = bundle.parent()?;
+        // Never modify a signed bundle, shared Applications folders or Gatekeeper's temporary copy.
+        if parent.starts_with("/Applications")
+            || parent.ends_with("Applications")
+            || parent.iter().any(|part| part == "AppTranslocation")
+        {
+            return None;
+        }
+        parent
+    };
+    Some(dir.join("PinpointData"))
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn portable_folder_is_outside_the_signed_bundle() {
+    let exe = Path::new("Pinpoint.app/Contents/MacOS/Pinpoint");
+    assert_eq!(
+        portable_folder(&Path::new("/Volumes/USB").join(exe)),
+        Some("/Volumes/USB/PinpointData".into())
+    );
+    for base in [
+        "/Applications",
+        "/Users/test/Applications",
+        "/private/AppTranslocation/UUID/d",
+    ] {
+        assert!(portable_folder(&Path::new(base).join(exe)).is_none());
+    }
 }
 
 fn choose(portable: &Path, local: &Path) -> PathBuf {
