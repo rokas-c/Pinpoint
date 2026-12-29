@@ -1,5 +1,8 @@
 //! Short, interruptible editor transitions. The overlay has no animation clock.
-use crate::ui::{Panel, Ui};
+use crate::{
+    model::Design,
+    ui::{Panel, Ui},
+};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -23,7 +26,8 @@ impl Track {
         if let Some(start) = self.since {
             let t = now.saturating_duration_since(start).as_secs_f32() * 1000. / duration as f32;
             if t < 1. {
-                self.value = self.end + (self.start - self.end) * (1. - t).powi(3);
+                // Critically damped spring, normalized to reach rest at the end.
+                self.value = self.start + (self.end - self.start) * spring(t);
                 return true;
             }
         }
@@ -36,6 +40,10 @@ impl Track {
     }
 }
 
+fn spring(t: f32) -> f32 {
+    let x = 8. * t.clamp(0., 1.);
+    (1. - (1. + x) * (-x).exp()) / (1. - 9. * (-8f32).exp())
+}
 #[derive(Default)]
 pub struct Motion {
     pub enabled: bool,
@@ -55,6 +63,9 @@ pub struct Motion {
     pub color: f32,
     previous: Option<(usize, usize, usize, u32, Panel)>,
     sight_time: Option<Instant>,
+    last: Option<Design>,
+    morph: Option<(Instant, Design, Design)>,
+    pub preview: Option<(Design, tiny_skia::Pixmap)>,
     scene_time: Option<Instant>,
     color_time: Option<Instant>,
 }
@@ -74,10 +85,35 @@ impl Motion {
         let cfg = &u.cfg;
         let layer = cfg.current().design.layers[u.tab];
         let state = (cfg.selected, u.tab, cfg.scene, layer.rgb, u.panel);
-        let snap = self.previous.is_none() || !self.enabled;
+        let animate = self.enabled && !cfg.reduce_motion;
+        let snap = self.previous.is_none() || !animate;
         let old = self.previous.replace(state).unwrap_or(state);
         let changed = old.0 != state.0 || old.1 != state.1;
-        if !self.enabled {
+        let current = &cfg.current().design;
+        if !animate {
+            self.morph = None;
+            self.preview = None;
+        } else if old.0 != state.0
+            && let Some(from) = self.last.take()
+        {
+            let from = self.preview.take().map_or(from, |p| p.0);
+            self.morph = Some((now, from, current.clone()));
+        }
+        self.last = Some(current.clone());
+        if let Some((since, from, to)) = &self.morph {
+            let t = now.saturating_duration_since(*since).as_secs_f32() / 0.245;
+            if t >= 1. || current != to {
+                self.morph = None;
+                self.preview = None;
+            } else {
+                let d = from.between(to, spring(t));
+                if self.preview.as_ref().is_none_or(|(prev, _)| *prev != d) {
+                    let pix = d.raster();
+                    self.preview = Some((d, pix));
+                }
+            }
+        }
+        if !animate {
             self.sight_time = None;
             self.scene_time = None;
             self.color_time = None;
@@ -95,7 +131,7 @@ impl Motion {
         self.focus = progress(&mut self.sight_time, now, 340);
         self.scene = progress(&mut self.scene_time, now, 200);
         self.color = progress(&mut self.color_time, now, 215);
-        self.active = self.focus < 1. || self.scene < 1. || self.color < 1.;
+        self.active = self.morph.is_some() || self.focus < 1. || self.scene < 1. || self.color < 1.;
         self.active |= self.row.update(now, cfg.selected as f32, 210, snap);
         self.active |= self.tab.update(now, u.tab as f32, 215, snap);
         self.active |= self.zoom.update(now, cfg.zoom as f32, 180, snap);
@@ -116,9 +152,14 @@ impl Motion {
         }
         self.panel_only = !self.active;
         let open = u.panel != Panel::Main;
-        self.active |=
-            self.panel
-                .update(now, open as u8 as f32, if open { 195 } else { 130 }, snap);
+        #[cfg(windows)]
+        let open = open && u.panel != Panel::Sampling;
+        self.active |= self.panel.update(
+            now,
+            open as u8 as f32,
+            if open { 235 } else { 155 },
+            snap || u.sampling_or_leaving(old.4),
+        );
     }
 }
 

@@ -145,12 +145,28 @@ static EditorView *view;
 }
 @end
 
+int pp_copy(const char *text){
+    NSPasteboard *p=NSPasteboard.generalPasteboard;
+    [p clearContents];
+    return [p setString:[NSString stringWithUTF8String:text] forType:NSPasteboardTypeString];
+}
+int pp_paste(char *buf,size_t capacity){
+    NSString *code=[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    return [code getCString:buf maxLength:capacity encoding:NSUTF8StringEncoding];
+}
+int pp_open_release(void){
+    return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/rokas-c/Pinpoint/releases/latest"]];
+}
+void pp_update_ready(void){
+    dispatch_async(dispatch_get_main_queue(),^{[view refresh];});
+}
 size_t pp_download(const char *url, unsigned char *buf, size_t capacity){
     @autoreleasepool {
         NSURL *source=[NSURL URLWithString:[NSString stringWithUTF8String:url]];
         NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
         config.timeoutIntervalForResource=18;
         config.HTTPShouldSetCookies=NO;
+        config.HTTPAdditionalHeaders=@{@"User-Agent":@"Pinpoint/1.4"};
         NSURLSession *session=[NSURLSession sessionWithConfiguration:config];
         dispatch_semaphore_t done=dispatch_semaphore_create(0);
         __block NSData *result=nil;
@@ -351,6 +367,8 @@ static void setupKeys(void){
         NSLog(@"Pinpoint macOS smoke test passed on %@",NSStringFromClass(surface.class));
         exit(0);
     }
+    pp_event(12,0,0,0);
+    [NSTimer scheduledTimerWithTimeInterval:86400 repeats:YES block:^(NSTimer *timer){pp_event(12,0,0,0);}];
     [editor makeKeyAndOrderFront:nil];[editor makeFirstResponder:view];[NSApp activateIgnoringOtherApps:YES];updateOverlay();
 }
 -(void)windowDidBecomeKey:(NSNotification *)n{updateOverlay();}

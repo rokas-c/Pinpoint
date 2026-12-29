@@ -32,6 +32,12 @@ pub struct Design {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Preset {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<Game>,
+    #[serde(default)]
+    pub quick: u8,
+    #[serde(default)]
+    pub aimed: bool,
     pub name: String,
     pub design: Design,
     pub original: Design,
@@ -41,12 +47,36 @@ pub struct Target {
     pub id: String,
     pub name: String,
 }
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Controls {
+    pub hold: bool,
+    pub wheel: bool,
+    pub hide_ads: bool,
+    pub controller: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Game {
+    #[serde(flatten)]
+    pub app: Target,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub offset: Option<[i32; 2]>,
+    #[serde(default)]
+    pub monitor: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
     pub presets: Vec<Preset>,
     pub selected: usize,
     pub enabled: bool,
     pub screen: usize,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub monitor_id: String,
     pub offset: [i32; 2],
     // A new field gives upgrades the Grid default without remapping old scene IDs.
     #[serde(rename = "preview", default)]
@@ -54,6 +84,14 @@ pub struct Config {
     #[serde(default)]
     pub target: Option<Target>,
     pub zoom: i32,
+    #[serde(default)]
+    pub skip_updates: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub compact: bool,
+    #[serde(default)]
+    pub controls: Controls,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -147,6 +185,9 @@ impl Default for Config {
                 ],
             };
             Preset {
+                games: vec![],
+                quick: 0,
+                aimed: false,
                 name: name.into(),
                 original: design.clone(),
                 design,
@@ -158,10 +199,16 @@ impl Default for Config {
             selected: 0,
             enabled: true,
             screen: 0,
+            #[cfg(windows)]
+            monitor_id: String::new(),
             offset: [0, 0],
             scene: 0,
             target: None,
             zoom: 2,
+            skip_updates: false,
+            reduce_motion: false,
+            compact: false,
+            controls: Controls::default(),
         }
     }
 }
@@ -169,13 +216,79 @@ impl Config {
     pub fn current(&self) -> &Preset {
         &self.presets[self.selected]
     }
+    pub fn assigned(&self, id: &str) -> Option<usize> {
+        self.presets
+            .iter()
+            .position(|p| p.games.iter().any(|g| g.app.id == id))
+    }
+    pub fn toggle_game(&mut self, game: Target) {
+        let remove = self.assigned(&game.id) == Some(self.selected);
+        let mut profile = Game {
+            app: game,
+            hidden: false,
+            offset: None,
+            monitor: String::new(),
+        };
+        for p in &mut self.presets {
+            if let Some(i) = p.games.iter().position(|g| g.app.id == profile.app.id) {
+                profile = p.games.remove(i);
+            }
+        }
+        if !remove {
+            self.presets[self.selected].games.push(profile);
+        }
+    }
+    pub fn profile(&self, id: &str) -> Option<&Game> {
+        self.presets
+            .iter()
+            .flat_map(|p| &p.games)
+            .find(|g| g.app.id == id)
+    }
+    pub fn sight(
+        &self,
+        front: Option<&str>,
+        temporary: Option<usize>,
+        aiming: bool,
+    ) -> Option<usize> {
+        if !self.enabled
+            || self
+                .target
+                .as_ref()
+                .is_some_and(|t| Some(t.id.as_str()) != front)
+            || front
+                .and_then(|id| self.profile(id))
+                .is_some_and(|g| g.hidden)
+            || (aiming && self.controls.hide_ads)
+        {
+            return None;
+        }
+        let ads = if aiming {
+            self.presets.iter().position(|p| p.aimed)
+        } else {
+            None
+        };
+        Some(
+            ads.or(temporary.filter(|&i| i < self.presets.len()))
+                .or_else(|| front.and_then(|id| self.assigned(id)))
+                .unwrap_or(self.selected),
+        )
+    }
+    #[cfg(any(test, target_os = "macos"))]
+    // A profile changes only the rendered sight. Never switch the editing
+    // selection, history, or manual fallback just because focus changed.
+    pub fn overlay_design(&self, front: Option<&str>) -> Option<&Design> {
+        let index = self.sight(front, None, false)?;
+        Some(&self.presets[index].design)
+    }
     pub fn edit(&mut self) -> &mut Design {
         &mut self.presets[self.selected].design
     }
+    #[cfg(windows)]
     pub(crate) fn path() -> PathBuf {
-        #[cfg(windows)]
-        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
-        #[cfg(target_os = "macos")]
+        crate::portable::profile()
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn path() -> PathBuf {
         let base =
             PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Application Support");
         base.join("Pinpoint").join("profiles.json")
@@ -192,7 +305,18 @@ impl Config {
         settings.zoom = settings.zoom.clamp(1, 4);
         settings.scene = settings.scene.min(crate::draw::SCENES.len() - 1);
         settings.offset = settings.offset.map(|n| n.clamp(-500, 500));
+        let mut keys = [false; 10];
+        let mut aimed = settings.controls.hide_ads;
         for p in &mut settings.presets {
+            if p.quick > 9 || keys[p.quick as usize] {
+                p.quick = 0;
+            }
+            keys[p.quick as usize] = true;
+            p.aimed &= !aimed;
+            aimed |= p.aimed;
+            for game in &mut p.games {
+                game.offset = game.offset.map(|v| v.map(|n| n.clamp(-500, 500)));
+            }
             p.name = p.name.chars().take(18).collect();
             for d in [&mut p.design, &mut p.original] {
                 d.arms &= 15;
@@ -226,6 +350,46 @@ fn box_distance(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     dx.max(dy).min(0.) + (dx.max(0.).powi(2) + dy.max(0.).powi(2)).sqrt() - r
 }
 impl Design {
+    // Interpolate the editor preview. The overlay always uses the exact saved design.
+    pub fn between(&self, to: &Self, t: f32) -> Self {
+        if t <= 0. {
+            return self.clone();
+        }
+        if t >= 1. {
+            return to.clone();
+        }
+        let blend = |a: i32, b: i32| (a as f32 + (b - a) as f32 * t).round() as i32;
+        let mut d = if t < 0.5 { self.clone() } else { to.clone() };
+        for i in 0..8 {
+            let end = if i == 3 {
+                self.v[i] + (to.v[i] - self.v[i] + 180).rem_euclid(360) - 180
+            } else {
+                to.v[i]
+            };
+            d.v[i] = blend(self.v[i], end);
+        }
+        d.v[3] = d.v[3].rem_euclid(360);
+        for i in 0..4 {
+            let (a, b) = (&self.layers[i], &to.layers[i]);
+            let l = &mut d.layers[i];
+            l.alpha = blend(
+                if a.on { a.alpha } else { 0 },
+                if b.on { b.alpha } else { 0 },
+            );
+            l.on = l.alpha > 0;
+            l.rgb = [16, 8, 0]
+                .into_iter()
+                .map(|n| {
+                    (blend(
+                        ((a.rgb >> n) & 255u32) as i32,
+                        ((b.rgb >> n) & 255u32) as i32,
+                    ) as u32)
+                        << n
+                })
+                .sum();
+        }
+        d
+    }
     pub fn radius(&self) -> i32 {
         let [len, width, gap, _, dot, r, t, b] = self.v;
         let mut outer = 1;

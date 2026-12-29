@@ -4,6 +4,7 @@
 *.pdb
 *.log
 profiles.json
+PinpointData/
 *.tmp
 .env
 /assets/scenes/*.jpg

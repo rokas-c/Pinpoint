@@ -23,7 +23,32 @@ fn with<T>(f: impl FnOnce(&mut App) -> T) -> T {
     APP.with(|a| f(a.borrow_mut().as_mut().unwrap()))
 }
 unsafe extern "C" {
+    fn pp_copy(text: *const c_char) -> i32;
+    fn pp_paste(buf: *mut c_char, capacity: usize) -> i32;
+    fn pp_open_release() -> i32;
+    fn pp_update_ready();
     fn pp_run(test: i32) -> i32;
+}
+pub fn copy_code(code: &str) -> bool {
+    std::ffi::CString::new(code).is_ok_and(|s| unsafe { pp_copy(s.as_ptr()) != 0 })
+}
+pub fn paste_code() -> Option<String> {
+    let mut buf = [0 as c_char; 256];
+    unsafe {
+        if pp_paste(buf.as_mut_ptr(), buf.len()) == 0 {
+            return None;
+        }
+        CStr::from_ptr(buf.as_ptr())
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    }
+}
+pub fn open_release() -> bool {
+    unsafe { pp_open_release() != 0 }
+}
+pub fn update_ready() {
+    unsafe { pp_update_ready() }
 }
 pub fn run() {
     let test = std::env::args().any(|a| a == "--smoke-test");
@@ -102,16 +127,14 @@ unsafe extern "C" fn pp_app(id: *const c_char, name: *const c_char) {
 unsafe extern "C" fn pp_overlay(out: *mut i32, front: *const c_char) -> *const u8 {
     with(|app| {
         let cfg = &app.ui.cfg;
-        if !cfg.enabled {
+        let id = if front.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(front) }.to_str().ok()
+        };
+        let Some(d) = cfg.overlay_design(id) else {
             return ptr::null();
-        }
-        if let Some(target) = &cfg.target
-            && (front.is_null()
-                || unsafe { CStr::from_ptr(front) }.to_bytes() != target.id.as_bytes())
-        {
-            return ptr::null();
-        }
-        let d = &cfg.current().design;
+        };
         if app.sprite.as_ref().is_none_or(|(last, _)| d != last) {
             app.sprite = Some((d.clone(), d.raster()))
         }
@@ -215,13 +238,24 @@ extern "C" fn pp_event(kind: i32, x: i32, y: i32, value: i32) -> i32 {
                 };
             }
             9 => return (u.input != Action::None) as i32,
+            12 => {
+                if !u.cfg.skip_updates {
+                    crate::updates::check();
+                }
+                return 0;
+            }
             11 => {
                 if let Some(g) = app.canvas.as_mut() {
                     g.reload_scenes();
                 }
                 return 0;
             }
-            10 => return matches!(u.at(x, y).action, Action::Scope | Action::Refresh) as i32,
+            10 => {
+                return matches!(
+                    u.at(x, y).action,
+                    Action::Scope | Action::Refresh | Action::Profiles
+                ) as i32;
+            }
             _ => return 0,
         }
         u.checkpoint();

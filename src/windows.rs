@@ -2,7 +2,13 @@
 // procedure synchronously, so nested calls never borrow the editor twice.
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::{draw, model, ui};
-use draw::{Canvas, H, W};
+#[path = "desktop.rs"]
+mod desktop;
+#[path = "gpu.rs"]
+mod gpu;
+#[path = "play.rs"]
+mod play;
+use draw::Canvas;
 use model::{Config, Target};
 use std::{
     cell::{Cell, RefCell},
@@ -31,7 +37,7 @@ use windows_sys::{
             Input::KeyboardAndMouse::*,
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-                Shell_NotifyIconW,
+                Shell_NotifyIconW, ShellExecuteW,
             },
             WindowsAndMessaging::*,
         },
@@ -45,7 +51,112 @@ const REOPEN: u32 = WM_APP + 11;
 const CLASS: *const u16 = w!("Pinpoint.Editor.1");
 const SPRITE: *const u16 = w!("Pinpoint.Overlay.1");
 
+const PICK_IMAGE: u32 = WM_APP + 21;
+unsafe fn choose_image(owner: HWND) {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut name = vec![0u16; 32768];
+    let mut dialog: OPENFILENAMEW = zeroed();
+    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    dialog.hwndOwner = owner;
+    dialog.lpstrTitle = w!("Choose a testing background");
+    dialog.lpstrFilter = w!("PNG and JPEG images\0*.png;*.jpg;*.jpeg\0");
+    dialog.lpstrFile = name.as_mut_ptr();
+    dialog.nMaxFile = name.len() as u32;
+    dialog.Flags = OFN_EXPLORER
+        | OFN_NOCHANGEDIR
+        | OFN_DONTADDTORECENT
+        | OFN_FILEMUSTEXIST
+        | OFN_PATHMUSTEXIST;
+    if GetOpenFileNameW(&mut dialog) != 0 {
+        let len = name.iter().position(|v| *v == 0).unwrap_or(name.len());
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&name[..len]));
+        let image = crate::visibility::local_image(&path);
+        HOST.with(|c| {
+            if let Some(h) = c.borrow_mut().as_mut()
+                && h.ui.panel == ui::Panel::Testing
+            {
+                h.ui.testing.imported(image);
+                h.redraw();
+            }
+        });
+    }
+}
 const SCENE_READY: u32 = WM_APP + 16;
+const UPDATE_READY: u32 = WM_APP + 17;
+pub fn update_ready() {
+    unsafe {
+        let hwnd = FindWindowW(CLASS, null());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, UPDATE_READY, 0, 0);
+        }
+    }
+}
+pub fn open_release() -> bool {
+    open_url("https://github.com/rokas-c/Pinpoint/releases/latest")
+}
+pub fn open_url(url: &'static str) -> bool {
+    let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
+    unsafe {
+        (ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            wide.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as usize)
+            > 32
+    }
+}
+pub fn copy_code(code: &str) -> bool {
+    let data: Vec<_> = code.encode_utf16().chain([0]).collect();
+    unsafe {
+        let editor = FindWindowW(CLASS, null());
+        if editor.is_null() || OpenClipboard(editor) == 0 {
+            return false;
+        }
+        let handle = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
+        let mut ok = false;
+        if !handle.is_null() {
+            let dest = GlobalLock(handle) as *mut u16;
+            if !dest.is_null() {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len());
+                GlobalUnlock(handle);
+                ok = EmptyClipboard() != 0 && !SetClipboardData(13, handle).is_null();
+            }
+            if !ok {
+                GlobalFree(handle);
+            }
+        }
+        CloseClipboard();
+        ok
+    }
+}
+fn clipboard_text(editor: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(editor) == 0 {
+            return None;
+        }
+        let mut text = None;
+        let handle = GetClipboardData(13);
+        if !handle.is_null() {
+            let data = GlobalLock(handle) as *const u16;
+            if !data.is_null() {
+                let len = (GlobalSize(handle) / 2).min(256);
+                let slice = std::slice::from_raw_parts(data, len);
+                let n = slice.iter().position(|v| *v == 0).unwrap_or(len);
+                text = Some(String::from_utf16_lossy(&slice[..n]));
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+pub fn paste_code() -> Option<String> {
+    clipboard_text(unsafe { FindWindowW(CLASS, null()) })
+}
 pub fn scene_ready() {
     unsafe {
         let hwnd = FindWindowW(CLASS, null());
@@ -160,6 +271,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         },
     );
     AppendMenuW(menu, MF_STRING, 3, w!("Next preset"));
+    desktop::tray_items(menu);
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, 4, w!("Quit Pinpoint"));
     let mut pt: POINT = zeroed();
@@ -177,7 +289,9 @@ unsafe fn tray_menu(hwnd: HWND) {
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
     let (msg, w) = match command {
-        1 => (REOPEN, 0),
+        1 => (desktop::TRAY_VIEW, 0),
+        5 => (desktop::TRAY_VIEW, 1),
+        20..=28 => (desktop::TRAY_SELECT, (command - 20) as usize),
         2 => (WM_HOTKEY, 1),
         3 => (WM_HOTKEY, 2),
         4 => (EXIT, 0),
@@ -187,6 +301,9 @@ unsafe fn tray_menu(hwnd: HWND) {
 }
 
 struct Host {
+    size: (i32, i32),
+    restore_rect: Option<RECT>,
+    play: play::Runtime,
     taskbar_created: u32,
     in_tray: bool,
     hidden: bool,
@@ -200,11 +317,14 @@ struct Host {
     dirty: bool,
     last: Option<(model::Design, i32, i32)>,
     hooks: Vec<HWINEVENTHOOK>,
+    tracked_events: usize,
     focused: HWND,
     pending: Cell<bool>,
     needs_paint: Cell<bool>,
     animate: bool,
     surface: Option<Surface>,
+    gpu: Option<gpu::EditorGpu>,
+    software: bool,
     clock: HANDLE,
     period: std::time::Duration,
     ticking: bool,
@@ -227,7 +347,7 @@ unsafe fn target_for(hwnd: HWND) -> Option<Target> {
     if process.is_null() {
         return None;
     }
-    let mut path = vec![0u16; 32768];
+    let mut path = [0u16; 32768];
     let mut n = path.len() as u32;
     let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut n);
     CloseHandle(process);
@@ -270,8 +390,8 @@ unsafe fn running_apps() -> Vec<Target> {
     EnumWindows(Some(collect), &mut list as *mut _ as isize);
     list
 }
-unsafe fn center_for(hwnd: HWND, target: &Target) -> Option<(i32, i32)> {
-    if hwnd.is_null() || IsIconic(hwnd) != 0 || target_for(hwnd)?.id != target.id {
+unsafe fn center_for(hwnd: HWND) -> Option<(i32, i32)> {
+    if hwnd.is_null() || IsIconic(hwnd) != 0 {
         return None;
     }
     let mut r: RECT = zeroed();
@@ -336,6 +456,13 @@ unsafe fn enable_frost(hwnd: HWND) -> bool {
         len: usize,
     }
     type Apply = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
+    let dark: BOOL = 1;
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        (&dark as *const BOOL).cast(),
+        size_of::<BOOL>() as u32,
+    );
     if let Some(proc) = GetProcAddress(
         GetModuleHandleW(w!("user32.dll")),
         c"SetWindowCompositionAttribute".as_ptr().cast(),
@@ -352,15 +479,55 @@ unsafe fn enable_frost(hwnd: HWND) -> bool {
             data: &mut accent,
             len: size_of::<Accent>(),
         };
+        if apply(hwnd, &mut attr) != 0 {
+            return true;
+        }
+        // Older compositors can still provide blur without acrylic noise.
+        accent.state = 3;
+        attr.data = &mut accent;
         return apply(hwnd, &mut attr) != 0;
     }
     false
 }
+unsafe fn device_name(m: HMONITOR) -> [u16; 32] {
+    let mut info: MONITORINFOEXW = zeroed();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    GetMonitorInfoW(m, &mut info.monitorInfo);
+    info.szDevice
+}
+unsafe fn refresh_rate(name: &[u16; 32]) -> u32 {
+    let mut mode: DEVMODEW = zeroed();
+    mode.dmSize = size_of::<DEVMODEW>() as u16;
+    if EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
+        && mode.dmDisplayFrequency > 1
+    {
+        mode.dmDisplayFrequency
+    } else {
+        60
+    }
+}
+fn from_wide(s: &[u16]) -> String {
+    String::from_utf16_lossy(&s[..s.iter().position(|v| *v == 0).unwrap_or(s.len())])
+}
 unsafe fn screens() -> Vec<Screen> {
-    unsafe extern "system" fn collect(_: HMONITOR, _: HDC, rect: *mut RECT, ctx: LPARAM) -> BOOL {
+    unsafe extern "system" fn collect(m: HMONITOR, _: HDC, rect: *mut RECT, ctx: LPARAM) -> BOOL {
         let r = *rect;
         let list = &mut *(ctx as *mut Vec<Screen>);
+        let name = device_name(m);
+        let mut device: DISPLAY_DEVICEW = zeroed();
+        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+        let id =
+            if EnumDisplayDevicesW(name.as_ptr(), 0, &mut device, EDD_GET_DEVICE_INTERFACE_NAME)
+                != 0
+                && device.DeviceID[0] != 0
+            {
+                from_wide(&device.DeviceID)
+            } else {
+                from_wide(&name)
+            };
         list.push(Screen {
+            id,
+            hz: refresh_rate(&name),
             x: r.left,
             y: r.top,
             w: r.right - r.left,
@@ -381,22 +548,26 @@ unsafe fn screens() -> Vec<Screen> {
             y: 0,
             w: GetSystemMetrics(SM_CXSCREEN),
             h: GetSystemMetrics(SM_CYSCREEN),
+            ..Default::default()
         })
     }
     list.sort_by_key(|s| (s.x != 0 || s.y != 0, s.x, s.y));
     list
 }
-unsafe fn layout(m: HMONITOR, dpi: u32) -> (RECT, f32) {
+unsafe fn layout(m: HMONITOR, dpi: u32, (cw, ch): (i32, i32)) -> (RECT, f32) {
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(m, &mut info);
     let r = info.rcWork;
     let (width, height) = (r.right - r.left, r.bottom - r.top);
     let s = (dpi as f32 / 96.)
-        .min((width - 20) as f32 / W as f32)
-        .min((height - 20) as f32 / H as f32)
+        .min((width - 20) as f32 / cw as f32)
+        .min((height - 20) as f32 / ch as f32)
         .max(0.5);
-    let (cx, cy) = ((s * W as f32).round() as i32, (s * H as f32).round() as i32);
+    let (cx, cy) = (
+        (s * cw as f32).round() as i32,
+        (s * ch as f32).round() as i32,
+    );
     let (x, y) = (r.left + (width - cx) / 2, r.top + (height - cy) / 2);
     (
         RECT {
@@ -407,6 +578,17 @@ unsafe fn layout(m: HMONITOR, dpi: u32) -> (RECT, f32) {
         },
         s,
     )
+}
+fn fit_to_work_area(size: RECT, old: RECT, work: RECT) -> RECT {
+    let (w, h) = (size.right - size.left, size.bottom - size.top);
+    let left = old.left.clamp(work.left, (work.right - w).max(work.left));
+    let top = old.top.clamp(work.top, (work.bottom - h).max(work.top));
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
 }
 fn bitmap(w: i32, h: i32) -> BITMAPINFO {
     let mut info: BITMAPINFO = unsafe { zeroed() };
@@ -461,6 +643,15 @@ impl Surface {
         })
     }
     unsafe fn present(&self, hwnd: HWND, position: *const POINT, img: &tiny_skia::Pixmap) -> bool {
+        self.present_region(hwnd, position, img, 0)
+    }
+    unsafe fn present_region(
+        &self,
+        hwnd: HWND,
+        position: *const POINT,
+        img: &tiny_skia::Pixmap,
+        inset: i32,
+    ) -> bool {
         assert_eq!(
             (self.size.cx as u32, self.size.cy as u32),
             (img.width(), img.height())
@@ -484,9 +675,12 @@ impl Surface {
             hwnd,
             null_mut(),
             position,
-            &self.size,
+            &SIZE {
+                cx: self.size.cx - inset,
+                cy: self.size.cy,
+            },
             self.dc,
-            &POINT { x: 0, y: 0 },
+            &POINT { x: inset, y: 0 },
             0,
             &blend,
             ULW_ALPHA,
@@ -513,23 +707,36 @@ unsafe fn upload_overlay(hwnd: HWND, x: i32, y: i32, img: &tiny_skia::Pixmap) ->
     surface.present(hwnd, &pos, img)
 }
 
-unsafe fn frame_period(hwnd: HWND) -> std::time::Duration {
-    let dc = GetDC(hwnd);
-    let hz = GetDeviceCaps(dc, VREFRESH as i32).clamp(60, 120);
-    ReleaseDC(hwnd, dc);
+unsafe fn frame_period(m: HMONITOR) -> std::time::Duration {
+    let hz = refresh_rate(&device_name(m)).clamp(30, 360);
     std::time::Duration::from_secs_f64(1. / hz as f64)
 }
 impl Host {
     unsafe fn sync(&mut self) {
-        let watch = self.ui.cfg.target.is_some() && self.ui.cfg.enabled;
-        if watch && self.hooks.is_empty() {
+        self.sync_controls();
+        let watch = self.ui.cfg.enabled
+            && (self.ui.cfg.target.is_some()
+                || self.ui.cfg.presets.iter().any(|p| !p.games.is_empty()));
+        let count = if !watch {
+            0
+        } else if self.ui.cfg.target.is_some() {
+            5
+        } else {
+            1
+        };
+        if self.tracked_events != count {
+            self.stop_tracking();
+            self.tracked_events = count;
             for event in [
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_MOVESIZEEND,
                 EVENT_SYSTEM_MINIMIZEEND,
                 EVENT_SYSTEM_MINIMIZESTART,
                 EVENT_OBJECT_LOCATIONCHANGE,
-            ] {
+            ]
+            .into_iter()
+            .take(count)
+            {
                 let hook = SetWinEventHook(
                     event,
                     event,
@@ -543,29 +750,49 @@ impl Host {
                     self.hooks.push(hook)
                 }
             }
-            if self.hooks.len() < 5 {
+            if self.hooks.len() < count {
                 SetTimer(self.editor, 2, 250, None);
             }
-        } else if !watch {
-            self.stop_tracking()
+        }
+        let front = GetForegroundWindow();
+        let active = if watch { target_for(front) } else { None };
+        let id = active.as_ref().map(|a| a.id.as_str());
+        if self.play.front != front {
+            self.play.front = front;
+            self.play.manual = None;
+            self.cancel_wheel();
         }
         let cfg = &self.ui.cfg;
-        let front = GetForegroundWindow();
-        let m = self.ui.screens[cfg.screen];
-        let center = match &cfg.target {
-            Some(target) if cfg.enabled => center_for(front, target),
-            None if cfg.enabled => Some((m.x + m.w / 2, m.y + m.h / 2)),
-            _ => None,
-        };
-        let Some((cx, cy)) = center else {
+        let temp = self.play.manual;
+        let previewing = matches!(
+            self.ui.panel,
+            ui::Panel::Testing
+                | ui::Panel::Commands
+                | ui::Panel::Gallery
+                | ui::Panel::Color
+                | ui::Panel::Sampling
+        ) && front == self.editor
+            && !self.hidden
+            && IsIconic(self.editor) == 0;
+        let sight = cfg
+            .sight(id, temp, self.play.aiming)
+            .filter(|_| !previewing);
+        let placement = play::placement(cfg, &self.ui.screens, id, || center_for(front));
+        if self.play.wheel.is_some() {
+            if let (Some(i), Some((x, y))) = (cfg.sight(id, temp, false), placement) {
+                self.show_wheel(x, y, i);
+                return;
+            }
+            self.cancel_wheel();
+        }
+        let (Some((x, y)), Some(index)) = (placement, sight.filter(|_| !self.play.holding)) else {
             if IsWindowVisible(self.overlay) != 0 {
                 ShowWindow(self.overlay, SW_HIDE);
             }
             self.focused = null_mut();
             return;
         };
-        let (x, y) = (cx + cfg.offset[0], cy + cfg.offset[1]);
-        let state = (cfg.current().design.clone(), x, y);
+        let state = (self.ui.cfg.presets[index].design.clone(), x, y);
         if self.last.as_ref() != Some(&state) {
             if !upload_overlay(self.overlay, x, y, &state.0.raster()) {
                 return;
@@ -636,6 +863,13 @@ impl Host {
             self.pending.set(false)
         }
     }
+    unsafe fn discard_editor(&mut self) {
+        self.stop_frames();
+        self.gpu = None;
+        self.surface = None;
+        self.canvas = None;
+        self.ui.release_previews();
+    }
     unsafe fn stop_frames(&mut self) {
         if self.ticking {
             if !self.clock.is_null() {
@@ -650,7 +884,20 @@ impl Host {
             self.stop_frames();
             return;
         }
-        let g = self.canvas.get_or_insert_with(|| Canvas::new(self.scale));
+        self.resize_view();
+        let mini = self.ui.studio.mini;
+        let g = self.canvas.get_or_insert_with(|| {
+            if mini {
+                Canvas::sized(self.scale, self.size.0, self.size.1)
+            } else {
+                Canvas::new(self.scale)
+            }
+        });
+        if self.gpu.is_none() && !self.software {
+            self.gpu = gpu::EditorGpu::new(self.editor, &g.pix).ok();
+            self.software = self.gpu.is_none();
+        }
+        g.split = self.gpu.is_some();
         g.motion.enabled = self.animate;
         let start = std::time::Instant::now();
         if self.needs_paint.replace(false) {
@@ -658,17 +905,34 @@ impl Host {
         } else {
             self.ui.draw_at(g, start);
         }
-        if self.surface.is_none() {
+        if let Some(gpu) = &mut self.gpu {
+            if gpu.present(g).is_err() {
+                self.gpu = None;
+                self.software = true;
+                g.split = false;
+                self.ui.draw(g);
+            } else {
+                g.reused = g.motion.panel_only && g.motion.active && g.sheet.is_some();
+            }
+        }
+        if self.software && self.surface.is_none() {
+            let flags = GetWindowLongW(self.editor, GWL_EXSTYLE);
+            SetWindowLongW(
+                self.editor,
+                GWL_EXSTYLE,
+                (flags & !(WS_EX_NOREDIRECTIONBITMAP as i32)) | WS_EX_LAYERED as i32,
+            );
+            enable_frost(self.editor);
             self.surface = Surface::new(&g.pix);
         }
         if let Some(surface) = &self.surface
-            && !surface.present(self.editor, null(), &g.pix)
+            && !surface.present_region(self.editor, null(), &g.pix, g.inset)
         {
             let flags = GetWindowLongW(self.editor, GWL_EXSTYLE);
             SetWindowLongW(self.editor, GWL_EXSTYLE, flags & !(WS_EX_LAYERED as i32));
             SetWindowLongW(self.editor, GWL_EXSTYLE, flags | WS_EX_LAYERED as i32);
             enable_frost(self.editor);
-            surface.present(self.editor, null(), &g.pix);
+            surface.present_region(self.editor, null(), &g.pix, g.inset);
         }
         if !g.motion.active {
             self.stop_frames();
@@ -685,10 +949,51 @@ impl Host {
     }
     fn coords(&self, l: LPARAM) -> (i32, i32) {
         let px = |v: isize| (v as i16 as f32 / self.scale).round() as i32;
-        (px(l), px(l >> 16))
+        (px(l) + self.ui.inset(), px(l >> 16))
     }
     unsafe fn key(&mut self, key: u16) {
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let panel = self.ui.panel;
+        if panel == ui::Panel::Sampling && key != VK_ESCAPE {
+            return;
+        }
         match key {
+            VK_K if ctrl && self.ui.drag.is_none() => {
+                self.ui.click(if panel == ui::Panel::Commands {
+                    Action::Close
+                } else {
+                    Action::Palette
+                });
+            }
+            VK_B | VK_M if ctrl && panel == ui::Panel::Main && self.ui.drag.is_none() => {
+                if key == VK_M {
+                    self.ui.click(Action::Mini);
+                } else if !self.ui.studio.mini {
+                    self.ui.click(Action::Sidebar);
+                }
+            }
+            VK_UP | VK_DOWN if panel == ui::Panel::Commands => {
+                self.ui.navigate(if key == VK_UP { -1 } else { 1 })
+            }
+            VK_RETURN if panel == ui::Panel::Commands => {
+                self.command_ready(self.ui.studio.row);
+                self.ui.enter();
+            }
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT if panel == ui::Panel::Gallery => {
+                let step = match key {
+                    VK_UP => -3,
+                    VK_DOWN => 3,
+                    VK_LEFT => -1,
+                    _ => 1,
+                };
+                let choice = (self.ui.studio.choice as i32 + step)
+                    .rem_euclid(self.ui.cfg.presets.len() as i32)
+                    as usize;
+                self.ui.click(Action::Choose(choice));
+            }
+            VK_ESCAPE if self.ui.studio.mini && self.ui.input == Action::None => {
+                self.ui.click(Action::Mini)
+            }
             VK_ESCAPE => {
                 self.ui.escape();
                 if GetCapture() == self.editor {
@@ -705,6 +1010,24 @@ impl Host {
             }
             VK_RETURN => self.ui.enter(),
             VK_F2 if self.ui.panel == ui::Panel::Main => self.ui.click(Action::Rename),
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT
+                if self.ui.panel == ui::Panel::Play(ui::gaming::View::Align) =>
+            {
+                let axis = usize::from(matches!(key, VK_UP | VK_DOWN));
+                let step = if GetKeyState(VK_SHIFT as i32) < 0 {
+                    10
+                } else {
+                    1
+                };
+                self.ui.click(Action::Play(ui::gaming::Command::Nudge(
+                    axis,
+                    if matches!(key, VK_LEFT | VK_UP) {
+                        -step
+                    } else {
+                        step
+                    },
+                )));
+            }
             VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => {
                 if let Action::Slide(k) | Action::Value(k) = self.ui.hover {
                     self.ui.adjust(
@@ -718,21 +1041,10 @@ impl Host {
                 }
             }
             VK_V if GetKeyState(VK_CONTROL as i32) < 0 && self.ui.input != Action::None => {
-                if OpenClipboard(self.editor) != 0 {
-                    let handle = GetClipboardData(13);
-                    if !handle.is_null() {
-                        let data = GlobalLock(handle) as *const u16;
-                        if !data.is_null() {
-                            let len = (GlobalSize(handle) / 2).min(64);
-                            let slice = std::slice::from_raw_parts(data, len);
-                            let n = slice.iter().position(|v| *v == 0).unwrap_or(len);
-                            for ch in String::from_utf16_lossy(&slice[..n]).chars() {
-                                self.ui.type_char(ch)
-                            }
-                            GlobalUnlock(handle);
-                        }
+                if let Some(text) = clipboard_text(self.editor) {
+                    for c in text.chars().take(64) {
+                        self.ui.type_char(c);
                     }
-                    CloseClipboard();
                 }
             }
             _ => return,
@@ -748,7 +1060,22 @@ impl Host {
                     SetTimer(hwnd, 3, 2000, None);
                 }
             }
+            UPDATE_READY => self.redraw(),
+            WM_INPUT => {
+                self.mouse_input(l);
+                return None;
+            }
+            WM_TIMER if w == play::HOLD_TIMER => self.release_keys(),
+            WM_TIMER if w == play::PAD_TIMER => self.controller(),
+            play::DISCOVERED => self.finish_scan(),
+            WM_HOTKEY if w >= play::KEY_BASE => self.game_key(w),
+            WM_TIMER if w == 5 => {
+                if !self.ui.cfg.skip_updates {
+                    crate::updates::check();
+                }
+            }
             SCENE_READY => {
+                self.ui.testing.invalidate();
                 if let Some(g) = self.canvas.as_mut() {
                     g.reload_scenes();
                     self.redraw();
@@ -762,14 +1089,13 @@ impl Host {
             }
             WM_CLOSE => {
                 self.flush();
+                self.ui.click(Action::Close);
                 if !self.in_tray {
                     self.in_tray = notify(hwnd, NIM_ADD, self.ui.cfg.enabled);
                 }
                 if self.in_tray {
                     self.hidden = true;
-                    self.stop_frames();
-                    self.canvas = None;
-                    self.surface = None;
+                    self.discard_editor();
                     ShowWindow(hwnd, SW_HIDE);
                 } else {
                     ShowWindow(hwnd, SW_MINIMIZE);
@@ -790,26 +1116,35 @@ impl Host {
             SYNC => {
                 self.hidden = IsWindowVisible(hwnd) == 0;
                 if self.hidden || IsIconic(hwnd) != 0 {
-                    self.stop_frames();
-                    self.canvas = None;
-                    self.surface = None;
-                    self.flush()
+                    self.discard_editor();
+                    self.flush();
+                    if matches!(
+                        self.ui.panel,
+                        ui::Panel::Play(_) | ui::Panel::Games | ui::Panel::Testing
+                    ) {
+                        self.ui.click(Action::Close);
+                    }
                 } else if self.canvas.is_none() {
                     enable_frost(hwnd);
                     self.redraw()
                 }
                 self.sync()
             }
-            WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED | WM_SETTINGCHANGE => {
+            WM_DWMCOMPOSITIONCHANGED
+            | WM_THEMECHANGED
+            | WM_SETTINGCHANGE
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+                if msg != WM_SETTINGCHANGE || w != SPI_SETWORKAREA as usize =>
+            {
                 self.animate = motion_enabled();
                 enable_frost(hwnd);
                 self.redraw()
             }
-            WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            WM_EXITSIZEMOVE | WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE
+                if msg != WM_SETTINGCHANGE || w == SPI_SETWORKAREA as usize =>
+            {
                 self.ui.screens = screens();
-                if self.ui.cfg.screen >= self.ui.screens.len() {
-                    self.ui.cfg.screen = 0
-                }
+                ui::resolve_display(&mut self.ui.cfg, &self.ui.screens);
                 let monitor = if msg == WM_DPICHANGED {
                     MonitorFromRect(l as *const RECT, MONITOR_DEFAULTTONEAREST)
                 } else {
@@ -820,11 +1155,25 @@ impl Host {
                 } else {
                     GetDpiForWindow(hwnd)
                 };
-                let (r, s) = layout(monitor, dpi);
+                let (mut r, s) = layout(monitor, dpi, self.size);
+                let mut old: RECT = zeroed();
+                if msg == WM_DPICHANGED {
+                    old = *(l as *const RECT);
+                } else {
+                    GetWindowRect(hwnd, &mut old);
+                }
+                let mut info: MONITORINFO = zeroed();
+                info.cbSize = size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut info) != 0 {
+                    r = fit_to_work_area(r, old, info.rcWork);
+                }
+                self.period = frame_period(monitor);
+                if msg == WM_EXITSIZEMOVE && s == self.scale {
+                    return Some(0);
+                }
                 self.scale = s;
-                self.period = frame_period(hwnd);
-                self.canvas = None;
-                self.surface = None;
+                enable_frost(hwnd);
+                self.discard_editor();
                 self.last = None;
                 SetWindowPos(
                     hwnd,
@@ -841,10 +1190,51 @@ impl Host {
                 self.ui.click(Action::Toggle);
                 self.changed()
             }
-            WM_HOTKEY if w == 2 => {
-                let i = (self.ui.cfg.selected + 1) % self.ui.cfg.presets.len();
-                self.ui.click(Action::Select(i));
-                self.changed()
+            WM_HOTKEY if w == 2 => self.quick_switch(1, None),
+            desktop::TRAY_SELECT => {
+                if w < self.ui.cfg.presets.len() && self.ui.drag.is_none() {
+                    self.ui.click(Action::Select(w));
+                    self.changed();
+                }
+            }
+            desktop::TRAY_VIEW => {
+                self.ui.click(Action::Close);
+                if self.ui.studio.mini != (w == 1) {
+                    self.ui.click(Action::Mini);
+                }
+                PostMessageW(hwnd, REOPEN, 0, 0);
+                self.changed();
+            }
+            WM_LBUTTONDOWN if self.ui.panel == ui::Panel::Sampling => {
+                if let Some(c) = desktop::screen_pixel() {
+                    self.ui.sample_done(c);
+                } else {
+                    self.ui.escape();
+                }
+                ReleaseCapture();
+                self.changed();
+            }
+            WM_MOUSEMOVE if self.ui.panel == ui::Panel::Sampling => {
+                let (x, y) = self.coords(l);
+                self.ui.motion(x, y);
+                self.ui.studio.sample = desktop::screen_pixel();
+                SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
+                self.redraw()
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS | WM_RBUTTONDOWN
+                if self.ui.panel == ui::Panel::Sampling =>
+            {
+                self.ui.escape();
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                self.redraw()
+            }
+            WM_RBUTTONUP if self.ui.panel == ui::Panel::Main && !self.ui.studio.mini => {
+                let (x, y) = self.coords(l);
+                if let Action::Select(i) | Action::Remove(i) = self.ui.at(x, y).action {
+                    PostMessageW(hwnd, desktop::PRESET_MENU, i, 0);
+                }
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = self.coords(l);
@@ -860,6 +1250,10 @@ impl Host {
                     }
                     Action::ExitApp => {
                         PostMessageW(hwnd, EXIT, 0, 0);
+                    }
+                    Action::Lab(ui::testing::Cmd::Import) => {
+                        self.ui.testing.pause();
+                        PostMessageW(hwnd, PICK_IMAGE, 0, 0);
                     }
                     Action::Startup => {
                         let desired = !self.ui.startup;
@@ -877,14 +1271,26 @@ impl Host {
                         PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
                     }
                     _ => {
-                        if matches!(hit.action, Action::Scope | Action::Refresh) {
-                            self.ui.set_apps(running_apps());
-                        }
-                        if hit.action == Action::Settings {
-                            self.ui.startup = launches_at_login();
-                            self.ui.startup_error = false;
+                        if let Action::Run(i) = hit.action {
+                            self.command_ready(i);
+                        } else {
+                            self.prepare(hit.action);
                         }
                         self.ui.press(hit, x, y);
+                        if hit.action == Action::AutoCheck {
+                            if self.ui.cfg.skip_updates {
+                                KillTimer(hwnd, 5);
+                            } else {
+                                SetTimer(hwnd, 5, 86_400_000, None);
+                            }
+                        }
+                        if self.ui.panel == ui::Panel::Sampling {
+                            SetCapture(hwnd);
+                            SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
+                            if GetCapture() != hwnd {
+                                self.ui.escape();
+                            }
+                        }
                         if self.ui.drag.is_some() {
                             SetCapture(hwnd);
                         }
@@ -905,9 +1311,26 @@ impl Host {
                     self.changed()
                 }
             }
+            WM_SETCURSOR if self.ui.practice_cursor() && l as u16 == HTCLIENT as u16 => {
+                SetCursor(null_mut());
+                return Some(1);
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONUP if self.ui.panel == ui::Panel::Testing => {
+                let (x, y) = self.coords(l);
+                self.ui.motion(x, y);
+                self.ui.practice_right(msg == WM_RBUTTONDOWN);
+                self.redraw();
+            }
+            WM_KILLFOCUS if self.ui.panel == ui::Panel::Testing => {
+                self.ui.testing.pause();
+                self.redraw();
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = self.coords(l);
                 if self.ui.motion(x, y) {
+                    if self.ui.panel == ui::Panel::Testing {
+                        self.ui.practice_right(w & 2 != 0);
+                    }
                     if self.ui.drag.is_some() {
                         self.changed()
                     } else {
@@ -927,7 +1350,11 @@ impl Host {
                         _ => IDC_HAND,
                     }
                 };
-                SetCursor(LoadCursorW(null_mut(), cursor));
+                SetCursor(if self.ui.practice_cursor() {
+                    null_mut()
+                } else {
+                    LoadCursorW(null_mut(), cursor)
+                });
                 let mut t = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -937,7 +1364,11 @@ impl Host {
                 TrackMouseEvent(&mut t);
             }
             0x02a3 => {
+                if self.ui.drag.is_none() {
+                    self.ui.motion(-500, -500);
+                }
                 self.ui.hover = Action::None;
+                self.ui.practice_right(false);
                 self.redraw()
             }
             WM_MOUSEWHEEL => {
@@ -947,11 +1378,17 @@ impl Host {
                 };
                 ScreenToClient(hwnd, &mut pt);
                 let step = ((w >> 16) as i16).signum() as i32;
-                let x = (pt.x as f32 / self.scale) as i32;
+                if self.ui.panel == ui::Panel::Commands {
+                    self.ui.navigate(-step);
+                    self.redraw();
+                    return Some(0);
+                }
+                let x = (pt.x as f32 / self.scale) as i32 + self.ui.inset();
                 let y = (pt.y as f32 / self.scale) as i32;
                 match self.ui.at(x, y).action {
                     Action::Slide(k) | Action::Value(k) => self.ui.adjust(k, step),
                     _ if self.ui.panel == ui::Panel::Main
+                        && !self.ui.studio.mini
                         && (256..1048).contains(&x)
                         && (80..352).contains(&y) =>
                     {
@@ -975,9 +1412,11 @@ impl Host {
                 return Some(1);
             }
             WM_DESTROY => {
+                self.discard_editor();
                 self.flush();
                 notify(hwnd, NIM_DELETE, false);
                 self.stop_tracking();
+                self.stop_controls();
                 NOTIFY.with(|h| h.set(null_mut()));
                 DestroyWindow(self.overlay);
                 for i in 1..=3 {
@@ -992,6 +1431,20 @@ impl Host {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
+        desktop::PRESET_MENU => {
+            desktop::preset_menu(hwnd, w);
+            return 0;
+        }
+        PICK_IMAGE => {
+            let active = HOST.with(|c| {
+                c.try_borrow()
+                    .is_ok_and(|s| s.as_ref().is_some_and(|h| h.ui.panel == ui::Panel::Testing))
+            });
+            if active {
+                choose_image(hwnd);
+            }
+            return 0;
+        }
         EXIT => {
             DestroyWindow(hwnd);
             return 0;
@@ -1031,6 +1484,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 pub fn run() {
     unsafe {
+        let _com = ::windows::Win32::System::Com::CoInitializeEx(
+            None,
+            ::windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _instance = CreateMutexW(null(), 0, w!("Local\\Pinpoint.Crosshair.1"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -1052,9 +1509,18 @@ pub fn run() {
         wc.lpfnWndProc = Some(DefWindowProcW);
         RegisterClassW(&wc);
         let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let (r, scale) = layout(m, GetDpiForSystem());
+        let first = !Config::path().exists();
+        let saved = Config::load();
+        let mut ui = Ui::new(saved.clone(), screens());
+        let size = ui.window_size();
+        let (r, scale) = layout(m, GetDpiForSystem(), size);
         let editor = CreateWindowExW(
-            WS_EX_APPWINDOW | WS_EX_LAYERED,
+            WS_EX_APPWINDOW
+                | if std::env::var_os("PINPOINT_SOFTWARE").is_some() {
+                    WS_EX_LAYERED
+                } else {
+                    WS_EX_NOREDIRECTIONBITMAP
+                },
             CLASS,
             w!("Pinpoint"),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
@@ -1099,7 +1565,9 @@ pub fn run() {
         );
 
         NOTIFY.with(|v| v.set(editor));
-        let mut ui = Ui::new(Config::load(), screens());
+        if first && !std::env::args_os().any(|a| a == "--tray") {
+            ui.click(Action::Welcome);
+        }
         enable_frost(editor);
         for (i, choices) in ["XHV", "NPL", "EJK"].iter().enumerate() {
             ui.shortcuts[i] = choices.chars().find(|&key| {
@@ -1110,6 +1578,10 @@ pub fn run() {
                     key as u32,
                 ) != 0
             });
+        }
+        if !ui.cfg.skip_updates {
+            SetTimer(editor, 5, 86_400_000, None);
+            crate::updates::check();
         }
         let in_tray = notify(editor, NIM_ADD, ui.cfg.enabled);
         let hidden = in_tray && std::env::args_os().any(|a| a == "--tray");
@@ -1124,14 +1596,19 @@ pub fn run() {
         );
         HOST.with(|c| {
             *c.borrow_mut() = Some(Host {
+                size,
+                restore_rect: None,
+                play: Default::default(),
                 clock,
-                period: frame_period(editor),
+                period: frame_period(m),
                 surface: None,
+                gpu: None,
+                software: std::env::var_os("PINPOINT_SOFTWARE").is_some(),
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 tray_enabled: ui.cfg.enabled,
                 in_tray,
                 hidden,
-                saved: ui.cfg.clone(),
+                saved,
                 ui,
                 editor,
                 overlay,
@@ -1145,12 +1622,16 @@ pub fn run() {
                 animate: motion_enabled(),
                 ticking: false,
                 hooks: vec![],
+                tracked_events: 0,
             })
         });
         HOST.with(|c| {
             let mut borrow = c.borrow_mut();
             let host = borrow.as_mut().unwrap();
             host.sync();
+            if host.saved != host.ui.cfg {
+                host.flush();
+            }
             if !hidden {
                 host.render();
             }
@@ -1194,10 +1675,67 @@ pub fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        HOST.with(|c| c.borrow_mut().take());
+        if _com.is_ok() {
+            ::windows::Win32::System::Com::CoUninitialize();
+        }
         if !clock.is_null() {
             CloseHandle(clock);
         }
     }
+}
+#[test]
+fn display_reorder_disconnect_and_reconnect() {
+    let panel = |id: &str, x: i32, w: i32| Screen {
+        id: id.into(),
+        x,
+        w,
+        h: 1080,
+        ..Default::default()
+    };
+    let mut cfg = Config {
+        screen: 1,
+        ..Default::default()
+    };
+    ui::resolve_display(
+        &mut cfg,
+        &[panel("desk", 0, 1920), panel("game", -2560, 2560)],
+    );
+    assert_eq!(cfg.monitor_id, "game");
+    ui::resolve_display(&mut cfg, &[panel("desk", 0, 1920)]);
+    assert_eq!(cfg.screen, 0);
+    assert_eq!(cfg.monitor_id, "game");
+    ui::resolve_display(
+        &mut cfg,
+        &[
+            panel("desk", 0, 1920),
+            panel("other", -3840, 1920),
+            panel("game", -1920, 1920),
+        ],
+    );
+    assert_eq!(cfg.screen, 2);
+    ui::resolve_display(
+        &mut cfg,
+        &[panel("game", 0, 1920), panel("desk", 1920, 1920)],
+    );
+    assert_eq!(cfg.screen, 0);
+}
+#[test]
+fn editor_stays_in_work_area_on_a_smaller_monitor() {
+    let area = RECT {
+        left: -1600,
+        top: 40,
+        right: 0,
+        bottom: 900,
+    };
+    let old = RECT {
+        left: 100,
+        top: -600,
+        right: 1180,
+        bottom: 132,
+    };
+    let r = fit_to_work_area(old, old, area);
+    assert_eq!((r.left, r.top, r.right, r.bottom), (-1080, 40, 0, 772));
 }
 #[test]
 #[ignore = "Requires a Windows desktop with acrylic support"]

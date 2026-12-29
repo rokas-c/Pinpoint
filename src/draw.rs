@@ -1,4 +1,32 @@
-use fontdue::{Font, Metrics};
+use ab_glyph::{Font, FontVec};
+#[derive(Default)]
+struct Metrics {
+    advance_width: f32,
+    xmin: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+}
+// Keep just the font file and rasterize glyphs on demand, in em pixels.
+fn rasterize(font: &FontVec, ch: char, z: f32) -> (Metrics, Vec<u8>) {
+    let id = font.glyph_id(ch);
+    let scale = z / font.units_per_em().unwrap_or(1000.);
+    let mut m = Metrics {
+        advance_width: font.h_advance_unscaled(id) * scale,
+        ..Default::default()
+    };
+    let Some(outline) = font.outline_glyph(id.with_scale(font.height_unscaled() * scale)) else {
+        return (m, vec![]);
+    };
+    let bounds = outline.px_bounds();
+    m.xmin = bounds.min.x as i32;
+    m.top = bounds.min.y as i32;
+    m.width = bounds.width() as usize;
+    m.height = bounds.height() as usize;
+    let mut alpha = vec![0; m.width * m.height];
+    outline.draw(|x, y, a| alpha[y as usize * m.width + x as usize] = (a * 255.).round() as u8);
+    (m, alpha)
+}
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use tiny_skia::*;
@@ -14,7 +42,7 @@ pub const SCENES: [&str; 7] = ["Grid", "Prism", "Graphite", "Snow", "CS2", "Rust
 pub const SCENE_ORDER: [usize; 7] = [0, 4, 5, 6, 2, 3, 1];
 
 pub fn screenshot(id: usize, small: bool) -> Option<Pixmap> {
-    if !(4..=6).contains(&id) {
+    if !(4..=10).contains(&id) {
         return None;
     }
     let path = crate::scenes::path(id);
@@ -78,7 +106,7 @@ pub fn rgb(c: u32) -> [f32; 3] {
     };
     [h.rem_euclid(6.) / 6., delta / v, v]
 }
-fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
+pub(crate) fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
     let r = r.min(w / 2.).min(h / 2.);
     let k = r * 0.552285;
     let (a, b) = (x + w, y + h);
@@ -103,8 +131,11 @@ fn paint(c: u32) -> Paint<'static> {
 pub struct Canvas {
     pub pix: Pixmap,
     pub pointer: (i32, i32),
+    pub inset: i32,
     pub s: f32,
-    fonts: Vec<Font>,
+    fonts: Vec<FontVec>,
+    pub split: bool,
+    pub reused: bool,
     glyphs: HashMap<(usize, u32, char), (Metrics, Vec<u8>)>,
     scene: Option<(usize, Pixmap)>,
     missing: bool,
@@ -112,10 +143,13 @@ pub struct Canvas {
     pub sheet: Option<Pixmap>,
     pub backdrop: Option<Pixmap>,
     pub motion: crate::motion::Motion,
-    tiles: [Option<Pixmap>; SCENES.len()],
+    tiles: [Option<Pixmap>; 11],
 }
 impl Canvas {
     pub fn new(s: f32) -> Self {
+        Self::sized(s, W, H)
+    }
+    pub fn sized(s: f32, w: i32, h: i32) -> Self {
         #[cfg(windows)]
         let fonts = ["segoeui.ttf", "seguisb.ttf"]
             .iter()
@@ -123,11 +157,7 @@ impl Canvas {
                 let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap())
                     .join("Fonts")
                     .join(name);
-                Font::from_bytes(
-                    std::fs::read(path).unwrap(),
-                    fontdue::FontSettings::default(),
-                )
-                .unwrap()
+                FontVec::try_from_vec(std::fs::read(path).unwrap()).unwrap()
             })
             .collect();
         #[cfg(target_os = "macos")]
@@ -140,18 +170,18 @@ impl Canvas {
                     "/System/Library/Fonts/SFNS.ttf".into(),
                 ]
                 .iter()
-                .find_map(|p| {
-                    Font::from_bytes(std::fs::read(p).ok()?, fontdue::FontSettings::default()).ok()
-                })
+                .find_map(|p| FontVec::try_from_vec(std::fs::read(p).ok()?).ok())
                 .expect("A system TrueType font is required")
             })
             .into_iter()
             .collect();
         Self {
-            pix: Pixmap::new((W as f32 * s).round() as u32, (H as f32 * s).round() as u32).unwrap(),
+            pix: Pixmap::new((w as f32 * s).round() as u32, (h as f32 * s).round() as u32).unwrap(),
             s,
             fonts,
             glyphs: HashMap::new(),
+            split: false,
+            reused: false,
             scene: None,
             missing: false,
             previous_scene: None,
@@ -160,6 +190,7 @@ impl Canvas {
             motion: Default::default(),
             tiles: std::array::from_fn(|_| None),
             pointer: (-500, -500),
+            inset: 0,
         }
     }
     pub fn round_window(&mut self) {
@@ -175,9 +206,9 @@ impl Canvas {
                 }
                 let mask = (r + 0.5 - d).clamp(0., 1.);
                 for (x, y) in [
-                    (i, j),
+                    (i + self.inset as usize, j),
                     (w - 1 - i, j),
-                    (i, h - 1 - j),
+                    (i + self.inset as usize, h - 1 - j),
                     (w - 1 - i, h - 1 - j),
                 ] {
                     let n = (x + y * w) * 4;
@@ -191,6 +222,9 @@ impl Canvas {
     pub fn clear(&mut self) {
         // Alpha zero makes layered windows click-through. At zero tint keep
         // a single alpha step so the title bar and empty areas still work.
+        if self.glyphs.len() > 2048 {
+            self.glyphs.clear();
+        }
         self.pix.fill(Color::from_rgba8(0, 0, 0, 1));
     }
     fn transform(&self) -> Transform {
@@ -261,6 +295,28 @@ impl Canvas {
         let w = 1.65;
         macro_rules! l {($(($a:expr,$b:expr)),+) => {self.line(&[$((x+$a,y+$b)),+],w,c)}}
         match id {
+            "sidebar" => {
+                self.border(x - 9, y - 7, 18, 14, 3, c);
+                l!((-3, -7), (-3, 6))
+            }
+            "mini" => {
+                self.border(x - 9, y - 7, 18, 14, 3, c);
+                self.rect(x - 1, y, 8, 5, 1, c)
+            }
+            "expand" => {
+                l!((-2, -7), (-8, -7), (-8, -1));
+                l!((2, 7), (8, 7), (8, 1));
+                l!((-8, -7), (8, 7))
+            }
+            "search" => {
+                self.circle(x - 2, y - 2, 6, 1.7, c);
+                l!((3, 3), (8, 8))
+            }
+            "dropper" => {
+                l!((-7, 7), (-6, 3), (2, -5), (5, -2), (-3, 6), (-7, 7));
+                l!((0, -7), (7, 0));
+                self.line(&[(x + 4, y - 4), (x + 7, y - 7)], 4., c)
+            }
             "plus" => {
                 l!((-6, 0), (6, 0));
                 l!((0, -6), (0, 6))
@@ -353,6 +409,11 @@ impl Canvas {
                 l!((-4, 8), (4, 8));
                 l!((0, 5), (0, 8))
             }
+            "share" => {
+                l!((-7, -1), (-7, 7), (7, 7), (7, -1));
+                l!((0, 2), (0, -9));
+                l!((-4, -5), (0, -9), (4, -5));
+            }
             "window" => {
                 self.border(x - 9, y - 7, 18, 15, 3, c);
                 l!((-8, -2), (8, -2))
@@ -391,15 +452,13 @@ impl Canvas {
         }
     }
     pub fn width(&self, t: &str, size: i32, f: usize) -> i32 {
+        let font = &self.fonts[f];
         (t.chars()
-            .map(|ch| {
-                self.fonts[f]
-                    .metrics(ch, size as f32 * self.s)
-                    .advance_width
-            })
+            .map(|ch| font.h_advance_unscaled(font.glyph_id(ch)))
             .sum::<f32>()
-            / self.s)
-            .round() as i32
+            * size as f32
+            / font.units_per_em().unwrap_or(1000.))
+        .round() as i32
     }
     pub fn center(&mut self, x: i32, y: i32, t: &str, size: i32, f: usize, c: u32) {
         self.text(x - self.width(t, size, f) / 2, y, t, size, f, c)
@@ -416,9 +475,9 @@ impl Canvas {
             let (m, b) = self
                 .glyphs
                 .entry((f, z.to_bits(), ch))
-                .or_insert_with(|| self.fonts[f].rasterize(ch, z));
+                .or_insert_with(|| rasterize(&self.fonts[f], ch, z));
             let x0 = pen.round() as i32 + m.xmin;
-            let y0 = base - m.ymin - m.height as i32;
+            let y0 = base + m.top;
             for j in 0..m.height {
                 let yy = y0 + j as i32;
                 if yy < 0 || yy >= height {

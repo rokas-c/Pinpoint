@@ -24,6 +24,9 @@ public class FixtureWindows {
 "@
 [void][FixtureWindows]::SetProcessDpiAwarenessContext(-4)
 $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+$app = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
+$exe = Join-Path $app.FullName 'Pinpoint.exe'
+Copy-Item -LiteralPath "$PWD\target\release\pinpoint.exe" -Destination $exe
 $fixture = [Windows.Forms.Form]::new()
 $fixture.Text = 'Pinpoint test'
 $fixture.FormBorderStyle = 'None'
@@ -40,7 +43,7 @@ function Wait-Editor([int]$ms) {
     }
 }
 function Start-Editor {
-    $script:proc = Start-Process -FilePath "$PWD\target\release\pinpoint.exe" -WindowStyle Hidden -PassThru
+    $script:proc = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
     Wait-Editor 1200
     $script:hw = [FixtureWindows]::FindWindow('Pinpoint.Editor.1','Pinpoint')
     $script:overlay = [FixtureWindows]::FindWindow('Pinpoint.Overlay.1','Pinpoint reticle')
@@ -91,6 +94,8 @@ function Get-TintSample {
 }
 try {
     Start-Editor
+    # Confirm the first-run gallery before checking the live overlay.
+    Invoke-Click 728 535
     $display = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     Test-Center ([math]::Floor($display.Width/2)) ([math]::Floor($display.Height/2))
     $blue = Get-TintSample
@@ -103,7 +108,8 @@ try {
     Wait-Editor 700
     Write-Output "After toggle visible: $([FixtureWindows]::IsWindowVisible($overlay))"
     Stop-Editor
-    $path = Join-Path $env:LOCALAPPDATA 'Pinpoint\profiles.json'
+    $path = Join-Path $app.FullName 'PinpointData\profiles.json'
+    if (Test-Path (Join-Path $env:LOCALAPPDATA 'Pinpoint\profiles.json')) { throw 'Unexpected AppData save' }
     if (!(Test-Path $path)){throw "No profile, exit code $($proc.ExitCode)"}
     $cfg = Get-Content $path -Raw | ConvertFrom-Json
     if ($cfg.enabled -or $cfg.preview -ne 0) { throw 'Unexpected defaults or settings' }

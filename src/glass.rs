@@ -97,6 +97,29 @@ pub fn prism(w: u32, h: u32) -> Pixmap {
 impl Canvas {
     // Refract the pixels already painted behind a control. Read from a separate
     // patch so that the sampling order cannot smear the edge.
+    #[cfg(windows)]
+    pub fn highlight(&mut self, x: i32, y: i32, w: i32) {
+        let (mx, my) = self.pointer;
+        let proximity = 1. - ((my - y).abs() as f32 / 72.).min(1.);
+        if proximity <= 0. {
+            return;
+        }
+        let mut start = (mx - 92).max(x + 16);
+        let end = (mx + 92).min(x + w - 16);
+        while start < end {
+            let intensity = (1. - ((start + 2 - mx) as f32 / 94.).powi(2)).max(0.);
+            self.translucent(
+                start,
+                y,
+                4,
+                1,
+                0,
+                crate::draw::WHITE,
+                (72. * intensity * intensity * proximity) as u8,
+            );
+            start += 4;
+        }
+    }
     pub fn glass(&mut self, rect: [i32; 4], radius: i32, tint: u32, opacity: f32) {
         let s = self.s;
         let [x, y, w, h] = rect.map(|a| (a as f32 * s).round() as usize);

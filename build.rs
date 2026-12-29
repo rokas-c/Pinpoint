@@ -35,6 +35,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=assets/pinpoint.rc");
     println!("cargo:rerun-if-changed=assets/pinpoint.ico");
+    println!("cargo:rerun-if-changed=assets/pinpoint.manifest");
     println!("cargo:rerun-if-env-changed=PINPOINT_PREPROCESSOR");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc";

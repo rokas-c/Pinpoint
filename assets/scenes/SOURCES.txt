@@ -12,3 +12,15 @@ https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/252490/ss_e82
 tarkov.jpg — Battlestate Games
 https://store.steampowered.com/app/3932890/
 https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3932890/c394a10373a4e013e7664f0a0d23f710ef5c610a/ss_c394a10373a4e013e7664f0a0d23f710ef5c610a.1920x1080.jpg?t=1798297250
+
+inferno.jpg — Valve
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/ss_76f6730dbb911650ba1f41c8e5b4bac638b5beea.1920x1080.jpg?t=1793054556
+
+raid.jpg — Facepunch Studios
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/252490/ss_1c2d0d1eefee54f0c67626c74eb21699bbb0ef52.1920x1080.jpg?t=1781536981
+
+night.jpg — Battlestate Games
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3932890/1d1112ad4eac1a6d37404fcf2f2c1d1eded3c671/ss_1d1112ad4eac1a6d37404fcf2f2c1d1eded3c671.1920x1080.jpg?t=1798297250
+
+winter.jpg — Battlestate Games
+https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3932890/ec49a0fb7ee1ad4c3fd5da9b1d371bdbe6a9ea12/ss_ec49a0fb7ee1ad4c3fd5da9b1d371bdbe6a9ea12.1920x1080.jpg?t=1798297250

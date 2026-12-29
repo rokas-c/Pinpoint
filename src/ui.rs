@@ -1,5 +1,16 @@
 use crate::{draw::*, model::*};
 use tiny_skia::Pixmap;
+#[cfg(windows)]
+#[path = "gaming_ui.rs"]
+pub mod gaming;
+#[cfg(windows)]
+#[path = "studio.rs"]
+pub mod studio;
+#[cfg(windows)]
+#[path = "testing.rs"]
+pub mod testing;
+#[cfg(windows)]
+use gaming::{Command, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Action {
@@ -17,6 +28,35 @@ pub enum Action {
     Rename,
     Trash,
     Settings,
+    #[cfg(windows)]
+    Palette,
+    #[cfg(windows)]
+    Run(usize),
+    #[cfg(windows)]
+    Mini,
+    #[cfg(windows)]
+    Sidebar,
+    #[cfg(windows)]
+    Dropper,
+    #[cfg(windows)]
+    Welcome,
+    #[cfg(windows)]
+    Choose(usize),
+    #[cfg(windows)]
+    Cycle(i32),
+    ReduceMotion,
+    #[cfg(windows)]
+    Play(Command),
+    #[cfg(windows)]
+    Lab(testing::Cmd),
+    Profiles,
+    Share,
+    CopyCode,
+    ImportCode,
+    Updates,
+    AutoCheck,
+    CheckNow,
+    ReleasePage,
     Scope,
     #[cfg(windows)]
     Startup,
@@ -59,7 +99,20 @@ pub enum Panel {
     Main,
     Menu,
     DisplayOptions,
+    #[cfg(windows)]
+    Commands,
+    #[cfg(windows)]
+    Gallery,
+    #[cfg(windows)]
+    Sampling,
     Apps,
+    Games,
+    #[cfg(windows)]
+    Play(View),
+    #[cfg(windows)]
+    Testing,
+    Sharing,
+    Software,
     Name,
     Delete,
     Revert,
@@ -76,8 +129,12 @@ impl Hit {
         x >= a && x < a + w && y >= b && y < b + h
     }
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Screen {
+    #[cfg(windows)]
+    pub id: String,
+    #[cfg(windows)]
+    pub hz: u32,
     #[cfg(windows)]
     pub x: i32,
     #[cfg(windows)]
@@ -86,6 +143,12 @@ pub struct Screen {
     pub h: i32,
 }
 pub struct Ui {
+    #[cfg(windows)]
+    pub play: gaming::State,
+    #[cfg(windows)]
+    pub studio: studio::Studio,
+    #[cfg(windows)]
+    pub testing: testing::Testing,
     pub cfg: Config,
     pub screens: Vec<Screen>,
     pub apps: Vec<Target>,
@@ -94,7 +157,7 @@ pub struct Ui {
     pointer: (i32, i32),
     reorder: Option<(usize, i32, i32)>,
     pending_delete: usize,
-    history: Vec<(Vec<Preset>, usize)>,
+    history: Vec<(Vec<Preset>, usize, bool)>,
     cursor: usize,
     pub hover: Action,
     pub drag: Option<Hit>,
@@ -106,6 +169,7 @@ pub struct Ui {
     pub startup: bool,
     #[cfg(windows)]
     pub startup_error: bool,
+    feedback: &'static str,
     buffer: String,
     fresh: bool,
     hsv: [f32; 3],
@@ -134,13 +198,37 @@ fn blend_sheet(frame: &mut Pixmap, sheet: &Pixmap, offset: usize, opacity: f32) 
     }
 }
 
+#[cfg(windows)]
+pub fn resolve_display(cfg: &mut Config, screens: &[Screen]) {
+    // Keep an unplugged monitor's identity, even when saving other edits.
+    if !cfg.monitor_id.is_empty() {
+        cfg.screen = screens
+            .iter()
+            .position(|s| s.id == cfg.monitor_id)
+            .unwrap_or(0);
+    } else {
+        if cfg.screen >= screens.len() {
+            cfg.screen = 0;
+        }
+        cfg.monitor_id = screens[cfg.screen].id.clone();
+    }
+}
+
 impl Ui {
     pub fn new(mut cfg: Config, screens: Vec<Screen>) -> Self {
+        #[cfg(windows)]
+        resolve_display(&mut cfg, &screens);
         if cfg.screen >= screens.len() {
             cfg.screen = 0
         }
         let mut ui = Self {
-            history: vec![(cfg.presets.clone(), cfg.selected)],
+            #[cfg(windows)]
+            play: Default::default(),
+            #[cfg(windows)]
+            studio: Default::default(),
+            #[cfg(windows)]
+            testing: Default::default(),
+            history: vec![(cfg.presets.clone(), cfg.selected, cfg.controls.hide_ads)],
             cursor: 0,
             reorder: Option::None,
             pending_delete: 0,
@@ -160,6 +248,7 @@ impl Ui {
             startup: false,
             #[cfg(windows)]
             startup_error: false,
+            feedback: "",
             buffer: String::new(),
             fresh: false,
             hsv: [0.; 3],
@@ -174,13 +263,18 @@ impl Ui {
         if self.drag.is_some() {
             return;
         }
-        if self.history[self.cursor].0 == self.cfg.presets {
+        if self.history[self.cursor].0 == self.cfg.presets
+            && self.history[self.cursor].2 == self.cfg.controls.hide_ads
+        {
             self.history[self.cursor].1 = self.cfg.selected;
             return;
         }
         self.history.truncate(self.cursor + 1);
-        self.history
-            .push((self.cfg.presets.clone(), self.cfg.selected));
+        self.history.push((
+            self.cfg.presets.clone(),
+            self.cfg.selected,
+            self.cfg.controls.hide_ads,
+        ));
         if self.history.len() > 41 {
             self.history.remove(0);
         }
@@ -192,10 +286,19 @@ impl Ui {
             .cursor
             .saturating_add_signed(delta)
             .min(self.history.len() - 1);
-        (self.cfg.presets, self.cfg.selected) = self.history[self.cursor].clone();
+        (
+            self.cfg.presets,
+            self.cfg.selected,
+            self.cfg.controls.hide_ads,
+        ) = self.history[self.cursor].clone();
         self.best_tab()
     }
     pub fn press(&mut self, hit: Hit, x: i32, y: i32) {
+        #[cfg(windows)]
+        if hit.action == Lab(testing::Cmd::Field) {
+            self.pointer = (x, y);
+            self.hover = hit.action;
+        }
         self.checkpoint();
         match hit.action {
             Select(i) => {
@@ -305,6 +408,8 @@ impl Ui {
         let d = &self.cfg.current().design;
         match k {
             8 => d.layers[self.tab].alpha,
+            #[cfg(windows)]
+            9 | 10 if self.panel == Panel::Play(View::Align) => self.alignment()[k - 9],
             9 | 10 => self.cfg.offset[k - 9],
             _ => d.v[k],
         }
@@ -314,6 +419,12 @@ impl Ui {
         let value = n.clamp(lo, hi);
         match k {
             8 => self.cfg.edit().layers[self.tab].alpha = value,
+            #[cfg(windows)]
+            9 | 10 if self.panel == Panel::Play(View::Align) => {
+                let mut xy = self.alignment();
+                xy[k - 9] = value;
+                self.set_alignment(Some(xy))
+            }
             9 | 10 => self.cfg.offset[k - 9] = value,
             _ => self.cfg.edit().v[k] = value,
         }
@@ -355,6 +466,16 @@ impl Ui {
         u32::from_str_radix(&self.buffer, 16).ok()
     }
     pub fn type_char(&mut self, ch: char) {
+        #[cfg(windows)]
+        if self.panel == Panel::Commands {
+            if ch == '\u{8}' {
+                self.studio.query.pop();
+            } else if !ch.is_control() && self.studio.query.chars().count() < 44 {
+                self.studio.query.push(ch);
+            }
+            self.studio.row = 0;
+            return;
+        }
         if self.input == None {
             return;
         }
@@ -395,6 +516,14 @@ impl Ui {
         }
     }
     pub fn enter(&mut self) {
+        #[cfg(windows)]
+        if self.panel == Panel::Commands {
+            if self.studio.row >= self.commands().len() {
+                return;
+            }
+            self.click(Run(self.studio.row));
+            return;
+        }
         if matches!(self.input, Value(_)) {
             self.commit()
         } else if !matches!(self.panel, Panel::Main | Panel::Menu) {
@@ -402,6 +531,22 @@ impl Ui {
         }
     }
     pub fn escape(&mut self) {
+        #[cfg(windows)]
+        if self.panel == Panel::Sampling {
+            self.panel = Panel::Color;
+            self.studio.sample = Option::None;
+            return;
+        }
+        #[cfg(windows)]
+        if self.panel == Panel::Testing {
+            self.lab_escape();
+            return;
+        }
+        #[cfg(windows)]
+        if matches!(self.panel, Panel::Play(_)) && self.input == None {
+            self.play_command(Command::Back);
+            return;
+        }
         if matches!(self.input, Value(_)) {
             self.input = None
         } else {
@@ -409,15 +554,78 @@ impl Ui {
         }
     }
     fn dismiss(&mut self) {
+        #[cfg(windows)]
+        if self.panel == Panel::Testing {
+            self.testing = Default::default();
+            self.hover = None;
+        }
         self.panel = Panel::Main;
         self.input = None;
         self.drag = Option::None;
         self.reorder = Option::None
     }
+    fn include_profiles(&mut self) {
+        let mut apps = std::mem::take(&mut self.apps);
+        for game in self.cfg.presets.iter().flat_map(|p| &p.games) {
+            if !apps.iter().any(|a| a.id == game.app.id) {
+                apps.push(game.app.clone());
+            }
+        }
+        self.set_apps(apps);
+        self.apps
+            .sort_by_key(|a| self.cfg.assigned(&a.id).is_none());
+        #[cfg(windows)]
+        self.merge_installed();
+    }
+    fn import(&mut self, code: &str) {
+        if self.cfg.presets.len() >= MAX {
+            self.feedback = "Delete a preset first. All nine slots are in use.";
+            return;
+        }
+        let Some(design) = crate::share::decode(code) else {
+            self.feedback = "Copy a complete PP1 code, then try again.";
+            return;
+        };
+        self.cfg.presets.push(Preset {
+            name: format!("Imported {}", self.cfg.presets.len() + 1),
+            games: vec![],
+            quick: 0,
+            aimed: false,
+            original: design.clone(),
+            design,
+        });
+        self.cfg.selected = self.cfg.presets.len() - 1;
+        self.best_tab();
+        self.click(Rename);
+    }
     pub fn click(&mut self, a: Action) {
+        #[cfg(windows)]
+        if self.studio.mini
+            && matches!(
+                a,
+                Palette
+                    | Rename
+                    | Add
+                    | Trash
+                    | Picker
+                    | Settings
+                    | Welcome
+                    | Share
+                    | Profiles
+                    | Scope
+                    | Lab(_)
+                    | Play(_)
+            )
+        {
+            self.studio.mini = false;
+        }
         if a == Toggle {
             self.cfg.enabled ^= true;
             return;
+        }
+        #[cfg(windows)]
+        if a == Play(Command::Align) && self.panel == Panel::Main {
+            self.play_command(Command::Open);
         }
         if self.panel == Panel::Menu && !matches!(a, Background(_) | Select(_)) {
             self.dismiss();
@@ -427,7 +635,58 @@ impl Ui {
             return;
         }
         self.commit();
+        #[cfg(windows)]
+        if let Panel::Play(_) = self.panel
+            && a == Confirm
+        {
+            self.play_command(Command::Back);
+            return;
+        }
         match a {
+            #[cfg(windows)]
+            Play(cmd) => self.play_command(cmd),
+            #[cfg(windows)]
+            Lab(cmd) => self.lab_action(cmd, std::time::Instant::now()),
+            #[cfg(windows)]
+            Palette => {
+                self.dismiss();
+                self.panel = Panel::Commands;
+                self.studio.query.clear();
+                self.studio.row = 0;
+                self.input = Palette;
+            }
+            #[cfg(windows)]
+            Run(i) => {
+                if let Some((_, action)) = self.commands().get(i).cloned() {
+                    self.dismiss();
+                    self.click(action);
+                }
+            }
+            #[cfg(windows)]
+            Sidebar => self.cfg.compact ^= true,
+            #[cfg(windows)]
+            Mini => {
+                self.dismiss();
+                self.studio.mini ^= true;
+            }
+            #[cfg(windows)]
+            Cycle(step) => self.click(Select(
+                (self.cfg.selected as i32 + step).rem_euclid(self.cfg.presets.len() as i32)
+                    as usize,
+            )),
+            #[cfg(windows)]
+            Dropper => {
+                self.studio.sample = Option::None;
+                self.panel = Panel::Sampling;
+            }
+            #[cfg(windows)]
+            Welcome => {
+                self.panel = Panel::Gallery;
+                self.studio.choice = self.cfg.selected;
+            }
+            #[cfg(windows)]
+            Choose(i) => self.studio.choice = i,
+            ReduceMotion => self.cfg.reduce_motion ^= true,
             Select(i) => {
                 self.dismiss();
                 self.cfg.selected = i;
@@ -437,6 +696,9 @@ impl Ui {
             Add if self.cfg.presets.len() < MAX => {
                 let mut p = self.cfg.current().clone();
                 p.name = format!("Custom {}", self.cfg.presets.len() + 1);
+                p.games.clear();
+                p.quick = 0;
+                p.aimed = false;
                 p.original = p.design.clone();
                 self.cfg.presets.push(p);
                 self.cfg.selected = self.cfg.presets.len() - 1;
@@ -462,7 +724,51 @@ impl Ui {
                 self.page = 0;
                 self.panel = Panel::Apps
             }
+            Profiles => {
+                self.include_profiles();
+                self.panel = Panel::Games;
+            }
+            Refresh if self.panel == Panel::Games => self.include_profiles(),
             Refresh => self.page = 0,
+            Share => {
+                self.feedback = "";
+                self.panel = Panel::Sharing;
+            }
+            CopyCode => {
+                self.feedback = if crate::platform::copy_code(&crate::share::encode(
+                    &self.cfg.current().design,
+                )) {
+                    "Copied. Send this code to another Pinpoint user."
+                } else {
+                    "Couldn’t copy to the clipboard. Try again."
+                };
+            }
+            ImportCode => match crate::platform::paste_code() {
+                Some(code) => self.import(&code),
+                Option::None => self.feedback = "Copy a Pinpoint code to the clipboard first.",
+            },
+            Updates => {
+                self.feedback = "";
+                self.panel = Panel::Software;
+            }
+            AutoCheck => {
+                self.cfg.skip_updates ^= true;
+                if !self.cfg.skip_updates {
+                    crate::updates::check();
+                }
+            }
+            CheckNow => {
+                self.feedback = "";
+                crate::updates::check();
+            }
+            ReleasePage => {
+                if !crate::platform::open_release() {
+                    self.feedback = "Couldn’t open your browser."
+                }
+            }
+            Pick(i) if self.panel == Panel::Games && i < self.apps.len() => {
+                self.cfg.toggle_game(self.apps[i].clone());
+            }
             Page(step) => {
                 self.page = (self.page as i32 + step)
                     .clamp(0, self.apps.len().saturating_sub(1) as i32 / 6)
@@ -479,6 +785,11 @@ impl Ui {
             Close => self.dismiss(),
             Confirm => {
                 match self.panel {
+                    #[cfg(windows)]
+                    Panel::Gallery => {
+                        self.cfg.selected = self.studio.choice.min(self.cfg.presets.len() - 1);
+                        self.best_tab();
+                    }
                     Panel::Name => {
                         if self.buffer.trim().is_empty() {
                             self.begin(Rename, self.cfg.current().name.clone());
@@ -535,7 +846,11 @@ impl Ui {
             }
             Display(step) => {
                 self.cfg.screen =
-                    (self.cfg.screen as i32 + step).rem_euclid(self.screens.len() as i32) as usize
+                    (self.cfg.screen as i32 + step).rem_euclid(self.screens.len() as i32) as usize;
+                #[cfg(windows)]
+                {
+                    self.cfg.monitor_id = self.screens[self.cfg.screen].id.clone();
+                }
             }
             Center => self.cfg.offset = [0, 0],
             _ => {}
@@ -566,7 +881,44 @@ impl Ui {
             true
         } else {
             let a = self.at(x, y).action;
-            let lit = matches!(a, Zoom(_) | Scene);
+            let lit = matches!(
+                a,
+                Zoom(_)
+                    | Scope
+                    | Scene
+                    | Confirm
+                    | Close
+                    | Global
+                    | Reset
+                    | Tab(_)
+                    | Select(_)
+                    | Swatch(_)
+                    | Picker
+                    | Settings
+                    | Profiles
+                    | Share
+            ) && !self.cfg.reduce_motion;
+            #[cfg(windows)]
+            let lit = lit
+                || (matches!(a, Mini | Sidebar | Palette | Choose(_) | Run(_))
+                    && !self.cfg.reduce_motion);
+            #[cfg(windows)]
+            if a == Lab(testing::Cmd::Field)
+                && self.panel == Panel::Testing
+                && self.testing.tracking()
+            {
+                self.hover = a;
+                let moved = self.pointer != (x, y);
+                self.pointer = (x, y);
+                return moved;
+            }
+            #[cfg(windows)]
+            let lit = lit
+                || (!self.cfg.reduce_motion
+                    && self.panel == Panel::Main
+                    && !self.studio.mini
+                    && x >= 256
+                    && (y - 80).abs().min((y - 352).abs()).min((y - 432).abs()) < 72);
             let changed = self.hover != a
                 || (lit && ((x - self.pointer.0).abs() + (y - self.pointer.1).abs() >= 5));
             if changed {
@@ -679,7 +1031,14 @@ impl Ui {
     fn sidebar(&mut self, g: &mut Canvas) {
         g.translucent(0, 0, 224, H, 0, 0x0c0c0e, 48);
         g.translucent(223, 0, 1, H, 0, WHITE, 28);
+        #[cfg(windows)]
+        if self.cfg.compact {
+            self.rail(g);
+            return;
+        }
         g.logo(16, 21);
+        #[cfg(windows)]
+        self.tool_icon(g, 188, 40, "sidebar", Sidebar);
         g.text(60, 40, "Pinpoint", 20, 1, INK);
         g.text(24, 92, "Presets", 14, 1, MUTED);
         if self.cfg.presets.len() < MAX {
@@ -693,6 +1052,7 @@ impl Ui {
         let dragging = self
             .reorder
             .filter(|(_, start, end)| (start - end).abs() >= 4);
+        self.thumbs.truncate(self.cfg.presets.len());
         let selected_y = 132 + g.motion.row.offset(44);
         g.translucent(12, selected_y - 20, 200, 40, 10, WHITE, 36);
         g.rect(12, selected_y - 8, 3, 16, 2, BLUE);
@@ -758,30 +1118,54 @@ impl Ui {
             }
             g.text(64, yy, &name, 15, 1, WHITE);
         }
-        g.translucent(24, 596, 176, 1, 0, WHITE, 32);
-        g.text(24, 620, "Toggle overlay", 13, 1, MUTED);
-        if let Some(key) = self.shortcuts[0] {
-            let mut x = 24;
-            for k in shortcut_label(key).split('+') {
-                let w = g.width(k.trim(), 13, 1) + 20;
-                g.translucent(x, 636, w, 24, 6, WHITE, 24);
-                g.center(x + w / 2, 648, k.trim(), 13, 1, INK);
-                x += w + 4;
+        for (yy, icon, title, action) in [
+            (528, "window", "Game profiles", Profiles),
+            #[cfg(windows)]
+            (608, "cross", "Gaming", Play(Command::Open)),
+            #[cfg(windows)]
+            (648, "outline", "Testing", Lab(testing::Cmd::Open)),
+            (568, "share", "Share preset", Share),
+        ] {
+            if self.hit(12, yy - 18, 200, 36, action) {
+                g.translucent(12, yy - 18, 200, 36, 9, WHITE, 22);
             }
-        } else {
-            g.text(24, 648, "Shortcut unavailable", 14, 0, MUTED)
+            g.icon(36, yy, icon, MUTED);
+            g.text(60, yy, title, 15, 1, INK);
+            g.icon(188, yy, "next", MUTED);
+        }
+        #[cfg(windows)]
+        g.translucent(24, 671, 176, 1, 0, WHITE, 28);
+        #[cfg(not(windows))]
+        {
+            g.translucent(24, 596, 176, 1, 0, WHITE, 32);
+            g.text(24, 620, "Toggle overlay", 13, 1, MUTED);
+            if let Some(key) = self.shortcuts[0] {
+                let mut x = 24;
+                for k in shortcut_label(key).split('+') {
+                    let w = g.width(k.trim(), 13, 1) + 20;
+                    g.translucent(x, 636, w, 24, 6, WHITE, 24);
+                    g.center(x + w / 2, 648, k.trim(), 13, 1, INK);
+                    x += w + 4;
+                }
+            } else {
+                g.text(24, 648, "Shortcut unavailable", 14, 0, MUTED)
+            }
         }
         if self.hit(12, 676, 200, 40, Settings) {
             g.translucent(12, 676, 200, 40, 10, WHITE, 22)
         }
         g.icon(36, 696, "tune", MUTED);
         g.text(60, 696, "Settings", 15, 1, INK);
+        if matches!(crate::updates::state(), crate::updates::State::Available(_)) {
+            g.text(136, 696, "Update", 13, 1, BLUE);
+        }
         g.icon(188, 696, "next", MUTED);
     }
     fn header(&mut self, g: &mut Canvas) {
         let mut name = self.cfg.current().name.clone();
-        if g.width(&name, 24, 1) > 206 {
-            while g.width(&name, 24, 1) > 177 {
+        let limit = if cfg!(windows) { 129 } else { 206 };
+        if g.width(&name, 24, 1) > limit {
+            while g.width(&name, 24, 1) > limit - 24 {
                 name.pop();
             }
             name.push('…')
@@ -796,8 +1180,18 @@ impl Ui {
             let hot = self.hit(end + 42, 24, 32, 32, Trash);
             g.icon(end + 58, 40, "trash", if hot { 0xe73949 } else { MUTED })
         }
+        #[cfg(windows)]
+        {
+            self.tool_icon(g, 478, 40, "search", Palette);
+            self.tool_icon(g, 518, 40, "mini", Mini);
+        }
         let hot = self.hit(544, 22, 232, 36, Scope);
-        g.translucent(544, 22, 232, 36, 10, WHITE, if hot { 44 } else { 24 });
+        g.glass(
+            [544, 22, 232, 36],
+            10,
+            0x353538,
+            if hot { 0.91 } else { 0.72 },
+        );
         let mut target = if let Some(t) = &self.cfg.target {
             t.name.clone()
         } else {
@@ -839,11 +1233,15 @@ impl Ui {
             g.icon(x, 40, ic, if hot && a == Quit { WHITE } else { INK })
         }
         g.preview(self.cfg.scene);
-        let pix = &self.thumbs[self.cfg.selected].1;
+        let morph = g.motion.preview.take();
+        let pix = morph
+            .as_ref()
+            .map_or(&self.thumbs[self.cfg.selected].1, |p| &p.1);
         let z = self.cfg.zoom;
         let max_scale = 244. * g.s / pix.height() as f32;
         let scale = g.motion.zoom.value.min(max_scale);
         g.reticle(pix, 652, 216, scale);
+        g.motion.preview = morph;
         let hot = self.hit(272, 304, 128, 32, Scene);
         g.glass(
             [272, 304, 128, 32],
@@ -886,12 +1284,48 @@ impl Ui {
         };
         g.center(969, 319, &t, 14, 1, WHITE);
     }
+    #[cfg(windows)]
+    pub fn release_previews(&mut self) {
+        self.thumbs.clear();
+    }
+    pub fn sampling_or_leaving(&self, old: Panel) -> bool {
+        #[cfg(windows)]
+        {
+            self.panel == Panel::Sampling || old == Panel::Sampling
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = old;
+            false
+        }
+    }
     pub fn draw(&mut self, g: &mut Canvas) {
         g.backdrop = Option::None;
+        g.reused = false;
         self.draw_at(g, std::time::Instant::now())
     }
     pub fn draw_at(&mut self, g: &mut Canvas, now: std::time::Instant) {
+        #[cfg(windows)]
+        if self.panel == Panel::Testing {
+            self.draw_testing(g, now);
+            return;
+        }
         g.motion.advance(self, now);
+        #[cfg(windows)]
+        if self.studio.mini {
+            self.mini_editor(g);
+            return;
+        }
+        #[cfg(windows)]
+        {
+            g.inset = (self.inset() as f32 * g.s).round() as i32;
+        }
+        if g.split && g.reused && g.motion.panel_only {
+            if self.panel == Panel::Main && g.motion.panel.value == 0. {
+                g.sheet = Option::None;
+            }
+            return;
+        }
         // Only clock ticks can reuse a frame. Input and state changes call draw().
         if g.motion.panel_only
             && let Some(base) = &g.backdrop
@@ -902,10 +1336,19 @@ impl Ui {
         }
         self.hits.clear();
         g.clear();
-        g.pointer = self.pointer;
+        g.pointer = if self.cfg.reduce_motion {
+            (-500, -500)
+        } else {
+            self.pointer
+        };
         self.hit(0, 0, W, 78, Move);
         self.sidebar(g);
         self.header(g);
+        #[cfg(windows)]
+        if self.panel == Panel::Main && !self.cfg.reduce_motion && g.motion.enabled {
+            g.highlight(256, 80, 792);
+            g.highlight(256, 352, 792);
+        }
         g.translucent(256, 376, 496, 36, 10, 0x101012, 72);
         g.translucent(260 + g.motion.tab.offset(122), 379, 122, 30, 7, WHITE, 44);
         let names = ["Lines", "Dot", "Ring", "Outline"];
@@ -935,6 +1378,10 @@ impl Ui {
         g.icon(975, 394, "reset", MUTED);
         g.text(992, 394, "Reset", 15, 1, MUTED);
         g.translucent(256, 432, 792, 268, 16, 0x101012, 54);
+        #[cfg(windows)]
+        if self.panel == Panel::Main && !self.cfg.reduce_motion && g.motion.enabled {
+            g.highlight(256, 432, 792);
+        }
         g.translucent(652, 452, 1, 228, 0, WHITE, 30);
         let tab = self.tab;
         let layer = self.cfg.current().design.layers[tab];
@@ -1104,6 +1551,15 @@ impl Ui {
                 MUTED,
             )
         }
+        #[cfg(windows)]
+        if self.panel == Panel::Sampling {
+            self.sampling_hud(g);
+            g.sheet = Option::None;
+            g.round_window();
+            return;
+        }
+        #[cfg(windows)]
+        self.tip(g);
         // A separate sheet lets the menu follow the same easing in both
         // directions. Discard its buffer as soon as the closing frame settles.
         if self.panel != Panel::Main {
@@ -1114,10 +1570,17 @@ impl Ui {
             layer.fill(tiny_skia::Color::TRANSPARENT);
             std::mem::swap(&mut g.pix, &mut layer);
             self.modal(g);
+            #[cfg(windows)]
+            if self.cfg.compact && self.panel != Panel::Menu {
+                self.center_sheet(g);
+            }
+            if g.split {
+                g.round_window();
+            }
             std::mem::swap(&mut g.pix, &mut layer);
             g.sheet = Some(layer);
         }
-        if g.motion.panel_only && g.motion.active && g.sheet.is_some() {
+        if !g.split && g.motion.panel_only && g.motion.active && g.sheet.is_some() {
             g.backdrop = Some(g.pix.clone());
         }
         self.composite(g);
@@ -1131,7 +1594,9 @@ impl Ui {
         if self.panel == Panel::Main && opacity == 0. {
             g.sheet = Option::None;
         }
-        if let Some(sheet) = &g.sheet {
+        if !g.split
+            && let Some(sheet) = &g.sheet
+        {
             let offset = ((1. - opacity) * 10. * g.s).round() as usize;
             blend_sheet(&mut g.pix, sheet, offset, opacity);
         }
@@ -1204,8 +1669,25 @@ impl Ui {
             }
             return;
         }
+        #[cfg(windows)]
+        match self.panel {
+            Panel::Commands => {
+                self.palette(g);
+                return;
+            }
+            Panel::Gallery => {
+                self.gallery(g);
+                return;
+            }
+            _ => {}
+        }
         let (title, h, button) = match self.panel {
             Panel::DisplayOptions => ("Settings", 536, "Done"),
+            Panel::Games => ("Game profiles", 554, "Done"),
+            #[cfg(windows)]
+            Panel::Play(view) => view.header(),
+            Panel::Sharing => ("Share preset", 288, "Done"),
+            Panel::Software => ("Software updates", 300, "Done"),
             Panel::Apps => ("Show crosshair", 554, "Close"),
             Panel::Name => ("Rename preset", 216, "Save"),
             Panel::Color => ("Custom color", 422, "Apply"),
@@ -1235,49 +1717,168 @@ impl Ui {
         g.translucent(307, y + 1, 466, h - 2, 19, 0x1e1e20, 60);
         g.text(334, y + 39, title, 21, 1, INK);
         match self.panel {
-            Panel::Apps => {
-                let global = self.cfg.target.is_none();
-                let hover = self.hit(332, y + 71, 416, 58, Global);
-                g.glass(
-                    [332, y + 71, 416, 58],
-                    10,
-                    if global {
-                        0x34506b
-                    } else if hover {
-                        0x454547
-                    } else {
-                        0x39393b
-                    },
-                    0.79,
-                );
-                g.icon(357, y + 100, "screen", INK);
+            #[cfg(windows)]
+            Panel::Play(view) => {
+                self.play_sheet(g, y, h, view);
+                self.button(g, 636, y + h - 61, 110, button, Confirm, true);
+                return;
+            }
+            Panel::Sharing => {
+                let p = self.cfg.current();
+                let pix = &self.thumbs[self.cfg.selected].1;
+                g.reticle(pix, 350, y + 85, g.s * (28. / pix.width() as f32).min(1.5));
+                g.text(380, y + 85, &p.name, 16, 1, INK);
+                let code = crate::share::encode(&p.design);
+                g.rect(334, y + 113, 412, 40, 9, 0x151517);
+                let mut size = 15;
+                while size > 10 && g.width(&code, size, 1) > 392 {
+                    size -= 1;
+                }
+                g.center(540, y + 133, &code, size, 1, INK);
                 g.text(
-                    381,
-                    y + 89,
-                    &format!("Global  ·  Display {}", self.cfg.screen + 1),
+                    334,
+                    y + 184,
+                    if self.feedback.is_empty() {
+                        "Import adds a new preset from your clipboard."
+                    } else {
+                        self.feedback
+                    },
+                    14,
+                    0,
+                    MUTED,
+                );
+                self.button(g, 334, y + h - 61, 132, "Copy code", CopyCode, false);
+                self.button(g, 476, y + h - 61, 148, "Import code", ImportCode, false);
+            }
+            Panel::Software => {
+                use crate::updates::{State, state};
+                g.text(334, y + 86, "Check automatically", 15, 1, INK);
+                self.toggle(g, 704, y + 86, !self.cfg.skip_updates, AutoCheck);
+                g.text(
+                    334,
+                    y + 113,
+                    "At launch and daily while Pinpoint is running.",
+                    14,
+                    0,
+                    MUTED,
+                );
+                g.rect(334, y + 142, 412, 1, 0, EDGE);
+                g.text(
+                    334,
+                    y + 169,
+                    concat!("Pinpoint ", env!("CARGO_PKG_VERSION")),
                     16,
                     1,
                     INK,
                 );
+                let status = state();
+                let text = match status {
+                    State::Idle => "Check GitHub for a newer version.".to_string(),
+                    State::Checking => "Checking GitHub…".into(),
+                    State::Failed => "Can’t reach GitHub. Try again later.".into(),
+                    State::Current => "You’re up to date.".into(),
+                    State::Available([a, b, c]) => {
+                        format!("Version {a}.{b}.{c} is available on GitHub.")
+                    }
+                };
                 g.text(
-                    381,
-                    y + 111,
-                    "Always on the selected monitor",
+                    334,
+                    y + 198,
+                    if self.feedback.is_empty() {
+                        &text
+                    } else {
+                        self.feedback
+                    },
                     14,
                     0,
-                    0xd4e1f4,
+                    MUTED,
                 );
-                if global {
-                    g.icon(722, y + 100, "check", WHITE)
+                self.button(g, 334, y + h - 61, 144, "Check now", CheckNow, false);
+                if matches!(status, State::Available(_)) {
+                    self.button(g, 490, y + h - 61, 134, "Get update", ReleasePage, true);
                 }
-                g.text(335, y + 161, "Only while an app is in front", 16, 1, INK);
+            }
+            Panel::Apps | Panel::Games => {
+                let games = self.panel == Panel::Games;
+                if games {
+                    let pix = &self.thumbs[self.cfg.selected].1;
+                    g.reticle(pix, 352, y + 87, g.s * (28. / pix.width() as f32).min(1.5));
+                    g.text(380, y + 87, &self.cfg.current().name, 16, 1, INK);
+                    g.text(
+                        334,
+                        y + 119,
+                        if cfg!(windows) {
+                            "Click to link or unlink. Use the sliders icon to fine-tune."
+                        } else {
+                            "Click a game to assign this preset. Click again to unlink."
+                        },
+                        14,
+                        0,
+                        MUTED,
+                    );
+                } else {
+                    let global = self.cfg.target.is_none();
+                    let hover = self.hit(332, y + 71, 416, 58, Global);
+                    g.glass(
+                        [332, y + 71, 416, 58],
+                        10,
+                        if global {
+                            0x34506b
+                        } else if hover {
+                            0x454547
+                        } else {
+                            0x39393b
+                        },
+                        0.79,
+                    );
+                    g.icon(357, y + 100, "screen", INK);
+                    g.text(
+                        381,
+                        y + 89,
+                        &format!("Global  ·  Display {}", self.cfg.screen + 1),
+                        16,
+                        1,
+                        INK,
+                    );
+                    g.text(
+                        381,
+                        y + 111,
+                        "Always on the selected monitor",
+                        14,
+                        0,
+                        0xd4e1f4,
+                    );
+                    if global {
+                        g.icon(722, y + 100, "check", WHITE)
+                    }
+                }
+                g.text(
+                    335,
+                    y + 161,
+                    if games {
+                        if cfg!(windows) {
+                            "Games and apps"
+                        } else {
+                            "Running apps"
+                        }
+                    } else {
+                        "Only while an app is in front"
+                    },
+                    16,
+                    1,
+                    INK,
+                );
                 if self.hit(643, y + 142, 103, 36, Refresh) {
                     g.translucent(643, y + 142, 103, 36, 16, WHITE, 20)
                 }
                 g.icon(662, y + 160, "reset", BLUE);
                 g.text(679, y + 160, "Refresh", 14, 1, BLUE);
                 if self.apps.is_empty() {
-                    g.center(540, y + 264, "No running apps found", 16, 1, INK);
+                    g.border(509, y + 204, 48, 31, 6, MUTED);
+                    g.rect(522, y + 214, 48, 31, 6, 0x202024);
+                    g.border(522, y + 214, 48, 31, 6, BLUE);
+                    g.icon(546, y + 230, "cross", BLUE);
+                    g.center(540, y + 268, "No running apps found", 16, 1, INK);
                     g.center(
                         540,
                         y + 296,
@@ -1295,7 +1896,12 @@ impl Ui {
                     let yy = y + 202 + row as i32 * 42;
                     let hot = self.hit(332, yy - 20, 416, 40, Pick(i));
                     let item = &self.apps[i];
-                    let selected = self.cfg.target.as_ref().is_some_and(|t| t.id == item.id);
+                    let linked = self.cfg.assigned(&item.id);
+                    let selected = if games {
+                        linked == Some(self.cfg.selected)
+                    } else {
+                        self.cfg.target.as_ref().is_some_and(|t| t.id == item.id)
+                    };
                     if selected || hot {
                         g.translucent(
                             332,
@@ -1309,26 +1915,73 @@ impl Ui {
                     }
                     g.icon(355, yy, "window", if selected { BLUE } else { MUTED });
                     let mut name = item.name.clone();
-                    if g.width(&name, 15, 1) > 315 {
-                        while g.width(&name, 15, 1) > 298 {
+                    let max = if games { 154 } else { 315 };
+                    if g.width(&name, 15, 1) > max {
+                        while g.width(&name, 15, 1) > max - 17 {
                             name.pop();
                         }
                         name.push('…')
                     }
                     g.text(380, yy, &name, 15, 1, INK);
+                    if games && let Some(idx) = linked {
+                        let mut label = self.cfg.presets[idx].name.clone();
+                        if g.width(&label, 14, 1) > 120 {
+                            while g.width(&label, 14, 1) > 104 {
+                                label.pop();
+                            }
+                            label.push('…');
+                        }
+                        g.text(544, yy, &label, 14, 1, if selected { INK } else { MUTED });
+                        #[cfg(windows)]
+                        {
+                            let hot = self.hit(704, yy - 18, 40, 36, Play(Command::Profile(i)));
+                            if hot {
+                                g.translucent(704, yy - 18, 40, 36, 9, WHITE, 32);
+                            }
+                            g.icon(724, yy, "tune", BLUE);
+                        }
+                    }
                     if selected {
-                        g.icon(722, yy, "check", BLUE)
+                        g.icon(
+                            if games && cfg!(windows) { 683 } else { 722 },
+                            yy,
+                            "check",
+                            BLUE,
+                        )
+                    } else if games && linked.is_none() {
+                        #[cfg(windows)]
+                        if self.play.installed.iter().any(|a| a.id == self.apps[i].id) {
+                            g.text(614, yy, "Installed", 14, 1, MUTED);
+                        }
                     }
                 }
                 g.rect(334, y + 444, 412, 1, 0, EDGE);
                 g.text(
                     335,
                     y + 465,
-                    "The crosshair follows the active window’s center.",
+                    if !games {
+                        "The crosshair follows the active window’s center."
+                    } else if self.cfg.target.is_some() {
+                        "Switch to Global to use profiles across games."
+                    } else {
+                        "Other apps use your manually selected preset."
+                    },
                     14,
                     0,
                     MUTED,
                 );
+                #[cfg(windows)]
+                if games {
+                    self.button(
+                        g,
+                        516,
+                        y + h - 61,
+                        106,
+                        "Guide",
+                        Play(Command::Guide),
+                        false,
+                    );
+                }
                 let pages = self.apps.len().div_ceil(6).max(1);
                 if pages > 1 {
                     for (xx, step) in [(352, -1), (486, 1)] {
@@ -1385,18 +2038,31 @@ impl Ui {
                     0,
                     INK,
                 );
+                let label =
+                    if matches!(crate::updates::state(), crate::updates::State::Available(_)) {
+                        "Update available"
+                    } else {
+                        "Updates"
+                    };
+                let hot = self.hit(588, y + 19, 158, 40, Updates);
+                if hot {
+                    g.translucent(588, y + 19, 158, 40, 10, WHITE, 20);
+                }
+                let width = g.width(label, 15, 1);
+                g.text(718 - width, y + 39, label, 15, 1, BLUE);
+                g.icon(734, y + 39, "next", BLUE);
                 self.button(g, 494, y + h - 61, 132, "Quit Pinpoint", ExitApp, false);
-                let m = self.screens[self.cfg.screen];
+                let m = &self.screens[self.cfg.screen];
+                let label = format!("{}     {} × {}", self.cfg.screen + 1, m.w, m.h);
+                #[cfg(windows)]
+                let label = if m.hz > 1 {
+                    format!("{label}    {} Hz", m.hz)
+                } else {
+                    label
+                };
                 g.text(334, y + 96, "Monitor", 15, 1, INK);
                 g.rect(427, y + 76, 319, 40, 9, 0x18181a);
-                g.center(
-                    587,
-                    y + 96,
-                    &format!("{}     {} × {}", self.cfg.screen + 1, m.w, m.h),
-                    15,
-                    1,
-                    INK,
-                );
+                g.center(587, y + 96, &label, 15, 1, INK);
                 for (x, a) in [(449, -1), (724, 1)] {
                     let active = self.screens.len() > 1;
                     if active && self.hit(x - 18, y + 77, 36, 38, Display(a)) {
@@ -1414,13 +2080,13 @@ impl Ui {
                 }
                 self.slider(g, 334, y + 155, 412, "Offset X", 9);
                 self.slider(g, 334, y + 203, 412, "Offset Y", 10);
-                g.rect(334, y + 292, 412, 1, 0, EDGE);
-                g.text(334, y + 320, "Global shortcuts", 17, 1, INK);
+                g.rect(334, y + 324, 412, 1, 0, EDGE);
+                g.text(334, y + 352, "Global shortcuts", 17, 1, INK);
                 for (i, name) in ["Toggle overlay", "Next preset", "Show or minimize editor"]
                     .iter()
                     .enumerate()
                 {
-                    let yy = y + 352 + i as i32 * 32;
+                    let yy = y + 384 + i as i32 * 32;
                     g.text(334, yy, name, 15, 0, INK);
                     let t = if let Some(key) = self.shortcuts[i] {
                         shortcut_label(key)
@@ -1429,18 +2095,8 @@ impl Ui {
                     };
                     g.center(678, yy, &t, 14, 1, MUTED)
                 }
-                g.text(
-                    334,
-                    y + 448,
-                    if cfg!(windows) {
-                        "Closing hides Pinpoint in the system tray"
-                    } else {
-                        "Closing the editor keeps the overlay running"
-                    },
-                    14,
-                    0,
-                    MUTED,
-                );
+                g.text(334, y + 295, "Reduce motion", 15, 0, INK);
+                self.toggle(g, 704, y + 295, self.cfg.reduce_motion, ReduceMotion);
                 self.button(g, 334, y + h - 61, 145, "Center overlay", Center, false);
             }
             Panel::Name => {
@@ -1500,6 +2156,18 @@ impl Ui {
                 }
                 g.rect(x, y + 317, 32, 28, 8, hsv(h, s, v));
                 g.border(x, y + 317, 32, 28, 8, EDGE);
+                #[cfg(windows)]
+                {
+                    let old = self.cfg.current().design.layers[self.tab].rgb;
+                    g.rect(334, y + 317, 17, 28, 5, old);
+                    let hover = self.hit(382, y + 312, 176, 38, Dropper);
+                    if hover {
+                        g.translucent(382, y + 312, 176, 38, 9, WHITE, 20);
+                    }
+                    g.icon(400, y + 331, "dropper", BLUE);
+                    g.text(420, y + 331, "Eyedropper", 15, 1, BLUE);
+                }
+                #[cfg(not(windows))]
                 g.text(378, y + 331, "Hex color", 15, 1, INK);
                 self.hit(593, y + 312, 153, 38, Hex);
                 g.rect(593, y + 312, 153, 38, 9, 0x18181a);
@@ -1549,7 +2217,10 @@ impl Ui {
             }
             _ => {}
         }
-        if !matches!(self.panel, Panel::DisplayOptions | Panel::Apps) {
+        if !matches!(
+            self.panel,
+            Panel::DisplayOptions | Panel::Apps | Panel::Games | Panel::Sharing | Panel::Software
+        ) {
             self.button(g, 510, y + h - 61, 110, "Cancel", Close, false)
         }
         self.button(g, 636, y + h - 61, 110, button, Confirm, true)
@@ -1664,10 +2335,7 @@ mod tests {
         u.screens[0] = Screen {
             w: 2560,
             h: 1440,
-            #[cfg(windows)]
-            x: 0,
-            #[cfg(windows)]
-            y: 0,
+            ..Default::default()
         };
         u.set_apps(vec![
             Target {
@@ -1684,6 +2352,9 @@ mod tests {
         for (name, action) in [
             ("Pinpoint", None),
             ("settings", Settings),
+            ("profiles", Profiles),
+            ("sharing", Share),
+            ("updates", Updates),
             ("scenes", Scene),
             ("cs2", Background(4)),
             ("rust", Background(5)),
@@ -1837,7 +2508,7 @@ mod tests {
     fn legacy_defaults_and_targets() {
         let mut old = serde_json::to_value(Config::default()).unwrap();
         let data = old.as_object_mut().unwrap();
-        for key in ["target", "preview"] {
+        for key in ["target", "preview", "skip_updates"] {
             data.remove(key);
         }
         data.insert("scene".to_string(), serde_json::json!(0));
@@ -1881,6 +2552,100 @@ mod tests {
         u.click(Reset);
         u.enter();
         assert_eq!(u.cfg.current().design, d)
+    }
+    #[test]
+    fn new_panels_have_working_hit_targets() {
+        let mut u = ui();
+        let mut g = Canvas::new(1.);
+        g.motion.enabled = false;
+        u.set_apps(vec![Target {
+            id: "test".into(),
+            name: "Test".into(),
+        }]);
+        for (x, y, expected) in [
+            (80, 696, Settings),
+            (688, 137, Updates),
+            (725, 302, AutoCheck),
+            (690, 474, Confirm),
+            (80, 528, Profiles),
+            (460, 291, Pick(0)),
+            (685, 600, Confirm),
+            (80, 568, Share),
+        ] {
+            u.draw(&mut g);
+            let hit = u.at(x, y);
+            assert_eq!(hit.action, expected);
+            u.press(hit, x, y);
+        }
+        assert!(u.cfg.skip_updates);
+        assert_eq!(u.cfg.assigned("test"), Some(0));
+        u.draw(&mut g);
+        assert_eq!(u.at(400, 468).action, CopyCode);
+        assert_eq!(u.at(550, 468).action, ImportCode);
+    }
+    #[test]
+    fn game_profiles_follow_focus_and_survive_reordering() {
+        let mut u = ui();
+        let game = Target {
+            id: "test.exe".into(),
+            name: "Test".into(),
+        };
+        u.set_apps(vec![game.clone()]);
+        let linked = u.cfg.current().design.clone();
+        u.click(Profiles);
+        u.click(Pick(0));
+        u.checkpoint();
+        u.click(Confirm);
+        u.click(Select(1));
+        let manual = u.cfg.current().design.clone();
+        assert_eq!(u.cfg.overlay_design(Some("test.exe")), Some(&linked));
+        assert_eq!(u.cfg.overlay_design(Some("other.exe")), Some(&manual));
+        assert_eq!(u.cfg.overlay_design(Option::None), Some(&manual));
+        assert_eq!(u.cfg.selected, 1);
+        u.cfg.presets.swap(0, 2);
+        u.checkpoint();
+        let saved: Config = serde_json::from_slice(&serde_json::to_vec(&u.cfg).unwrap()).unwrap();
+        assert_eq!(saved.assigned("test.exe"), Some(2));
+        u.cfg.target = Some(game);
+        assert_eq!(u.cfg.overlay_design(Some("other.exe")), Option::None);
+        assert_eq!(u.cfg.overlay_design(Some("test.exe")), Some(&linked));
+        u.set_apps(vec![]);
+        u.click(Profiles);
+        assert_eq!(u.apps.len(), 1);
+        u.click(Pick(0));
+        assert_eq!(u.cfg.assigned("test.exe"), Some(1));
+        u.click(Pick(0));
+        assert_eq!(u.cfg.assigned("test.exe"), Option::None);
+        u.click(Confirm);
+        u.click(Undo);
+        assert_eq!(u.cfg.assigned("test.exe"), Some(2));
+        u.click(Select(2));
+        u.click(Add);
+        assert!(u.cfg.current().games.is_empty());
+    }
+    #[test]
+    fn import_is_additive_and_undoable() {
+        let mut u = ui();
+        let original = u.cfg.clone();
+        let code = crate::share::encode(&u.cfg.presets[2].design);
+        u.click(Share);
+        u.import("not a code");
+        assert!(u.cfg == original);
+        u.import(&code);
+        assert_eq!(u.cfg.current().design, original.presets[2].design);
+        assert!(u.cfg.current().games.is_empty());
+        u.enter();
+        u.checkpoint();
+        u.click(Undo);
+        assert!(u.cfg == original);
+        while u.cfg.presets.len() < MAX {
+            u.import(&code);
+            u.enter();
+        }
+        u.click(Share);
+        u.import(&code);
+        assert_eq!(u.cfg.presets.len(), MAX);
+        assert!(u.feedback.contains("nine"));
     }
     #[test]
     fn picker_and_numeric_input() {
