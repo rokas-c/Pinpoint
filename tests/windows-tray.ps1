@@ -30,10 +30,15 @@ function Invoke-TestClick([int]$x,[int]$y){$p=([math]::Round($x*$s) -bor ([int][
 
 if([Win]::FindWindow('Pinpoint.Editor.1','Pinpoint') -ne 0){throw "Quit other Pinpoint instances first"}
 $oldLocal=$env:LOCALAPPDATA
-$env:LOCALAPPDATA=Join-Path ([System.IO.Path]::GetTempPath()) "Pinpoint-Test-$([guid]::NewGuid())"
-$settings=Join-Path $env:LOCALAPPDATA "Pinpoint/profiles.json"
+# Isolate both the portable folder and the fallback. Changing LOCALAPPDATA
+# alone could edit an existing profile beside the executable under test.
+$testDir=New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) "Pinpoint-Test-$([guid]::NewGuid())")
+$copy=Join-Path $testDir.FullName "Pinpoint.exe"
+Copy-Item -LiteralPath $Exe -Destination $copy
+$env:LOCALAPPDATA=$testDir.FullName
+$settings=Join-Path $testDir.FullName "PinpointData/profiles.json"
 function Start-TestPinpoint {
-    $script:proc=Start-Process -FilePath $Exe -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+    $script:proc=Start-Process -FilePath $copy -ArgumentList '--tray' -WindowStyle Hidden -PassThru
     Start-Sleep -Milliseconds 750
     $script:hw=[Win]::FindWindow('Pinpoint.Editor.1','Pinpoint')
     $script:overlay=[Win]::FindWindow('Pinpoint.Overlay.1','Pinpoint reticle')
@@ -96,7 +101,8 @@ try {
     "Tray actions passed"
 } finally {
     try {Stop-TestPinpoint} finally {
-        if(Test-Path $settings){Remove-Item -LiteralPath $settings}
         $env:LOCALAPPDATA=$oldLocal
+        if(Test-Path -LiteralPath $settings){Remove-Item -LiteralPath $settings}
+        if($proc -and $proc.HasExited){Remove-Item -LiteralPath $copy}
     }
 }

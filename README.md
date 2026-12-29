@@ -151,7 +151,7 @@ If the folder is read-only, Pinpoint saves to `%LOCALAPPDATA%\Pinpoint` on that 
 
 The monitor selector shows resolution and refresh rate. Pinpoint uses the primary display while your chosen monitor is disconnected and returns to it when Windows reports the same monitor ID again. Selecting another display replaces that preference.
 
-Windows DirectComposition handles the editor layers, including panel motion and opacity. Rust draws the text, controls and crosshair. The animation clock follows the editor display up to 360 Hz and stops when transitions finish. Actual frame rates depend on the machine. To troubleshoot graphics drivers, quit Pinpoint and set the environment variable `PINPOINT_SOFTWARE=1` before launching it again.
+On Windows Server and Remote Desktop, Pinpoint uses per-pixel transparency because acrylic can turn opaque. Windows DirectComposition handles the editor layers, including panel motion and opacity. Rust draws the text, controls and crosshair. The animation clock follows the editor display up to 360 Hz and stops when transitions finish. Actual frame rates depend on the machine. To troubleshoot graphics drivers, quit Pinpoint and set the environment variable `PINPOINT_SOFTWARE=1` before launching it again.
 
 ## Build from source
 

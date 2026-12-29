@@ -439,8 +439,17 @@ unsafe fn motion_enabled() -> bool {
     );
     enabled != 0
 }
-// Apply acrylic on every editor surface. The OS may suppress it in a
-// remote session or in high contrast mode.
+// Server and Remote Desktop can accept acrylic but paint a solid color.
+// Leave composition to the per-pixel alpha channel in those sessions.
+unsafe fn supports_acrylic() -> bool {
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOEXW};
+    const WORKSTATION: u8 = 1;
+    let mut os: OSVERSIONINFOEXW = zeroed();
+    os.dwOSVersionInfoSize = size_of::<OSVERSIONINFOEXW>() as u32;
+    GetSystemMetrics(SM_REMOTESESSION) == 0
+        && GetVersionExW((&mut os as *mut OSVERSIONINFOEXW).cast()) != 0
+        && os.wProductType == WORKSTATION
+}
 unsafe fn enable_frost(hwnd: HWND) -> bool {
     #[repr(C)]
     struct Accent {
@@ -468,8 +477,9 @@ unsafe fn enable_frost(hwnd: HWND) -> bool {
         c"SetWindowCompositionAttribute".as_ptr().cast(),
     ) {
         let apply: Apply = std::mem::transmute(proc);
+        let acrylic = supports_acrylic();
         let mut accent = Accent {
-            state: 4,
+            state: if acrylic { 4 } else { 0 },
             flags: 0,
             color: 0x120c0c0c,
             animation: 0,
@@ -479,8 +489,9 @@ unsafe fn enable_frost(hwnd: HWND) -> bool {
             data: &mut accent,
             len: size_of::<Accent>(),
         };
-        if apply(hwnd, &mut attr) != 0 {
-            return true;
+        let applied = apply(hwnd, &mut attr) != 0;
+        if !acrylic || applied {
+            return applied;
         }
         // Older compositors can still provide blur without acrylic noise.
         accent.state = 3;
