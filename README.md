@@ -2,18 +2,21 @@
   <img src="assets/icon.png" width="100" alt="">
 </p>
 <h1 align="center">Pinpoint</h1>
-<p align="center">A native Rust crosshair for Windows and macOS</p>
+<p align="center"><strong>Free, open-source custom crosshair overlay for Windows and macOS</strong></p>
 <p align="center">
   <a href="https://github.com/rokas-c/Pinpoint/releases/latest/download/Pinpoint-Windows-x64.zip"><strong>Download for Windows</strong></a>
   · <a href="https://github.com/rokas-c/Pinpoint/releases/latest/download/Pinpoint-macOS-universal.zip"><strong>Download for Mac</strong></a>
+  · <a href="https://rokas-c.github.io/Pinpoint/">Website</a>
   · <a href="https://github.com/rokas-c/Pinpoint/releases/latest">Release notes</a>
 </p>
 
-![Pinpoint switching presets, layers and zoom in the Windows editor](assets/editor.gif)
+Pinpoint puts a click-through crosshair at the center of your monitor or a single game window. Create a dot, ring or custom reticle, then switch designs automatically when you change games. Pinpoint runs natively on Windows and Mac, is written in Rust, and works without an account.
 
-[View a still image](assets/preview.png)
+![Pinpoint crosshair editor on Windows switching presets, colors and zoom against the preview grid](assets/editor.gif)
 
-Keep a crosshair in the center of a monitor or let it follow one game's active window. The overlay passes clicks through to your game. You can close the editor and keep playing.
+[Still screenshot](docs/preview.png) · [Copy a crosshair code](https://rokas-c.github.io/Pinpoint/#presets) · [Set up game profiles](#switch-presets-by-game) · [Try aim practice](#crosshair-testing)
+
+**Looking for a free alternative to Crosshair X?** Start with a preset, compare it on light and dark backgrounds, then try a 20-second aim drill. Close the editor to keep the overlay running in the Windows tray or Mac menu bar.
 
 ## Getting started
 
@@ -52,7 +55,7 @@ The first time you open the editor, choose a crosshair from the gallery. Use the
 
 Click the hex value in the editor and select **Eyedropper** to sample one screen pixel at the pointer. Click to pick a color, then select **Apply**. Escape cancels the sample. The eyedropper keeps no screen image.
 
-## Design a preset
+## Customize your crosshair
 
 - Pick a preset, then edit **Lines**, **Dot**, **Ring** and **Outline** independently. Choose the visible arms, line ends, rotation, gap, shape, opacity and colors. Click a color value to paste a six-digit hex code.
 - Drag a slider, hover and scroll for one-unit changes, or click a number to type a value. Press Enter to apply or Escape to cancel.
@@ -106,6 +109,8 @@ Open **Testing** in the sidebar. Choose a preset with the top-left arrows. Chang
 Choose **Grid** for the background menu, including light, dark and seven game scenes. **+ Image** opens a local PNG or JPEG up to 24 MiB, 8,192 pixels per side and 16 megapixels. The image stays in memory until you leave Testing. Pinpoint does not upload it. Escape stops a round or animation, closes a menu, or returns to the editor.
 
 ## Share a crosshair
+
+Try [Ice Dot, Lime T or Amber Ring](https://rokas-c.github.io/Pinpoint/#presets). Copy a preset code on the website, open **Share preset** in Pinpoint and choose **Import code**.
 
 Choose **Share preset → Copy code** and send the 42-character `PP1-` code. To receive a design, copy its code and choose **Share preset → Import code**, then name the new preset. Import requires one free slot and supports Undo. Codes contain the design only. Names, game paths, offsets and settings stay local.
 
